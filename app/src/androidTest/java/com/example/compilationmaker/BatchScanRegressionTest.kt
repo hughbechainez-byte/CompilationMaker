@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
@@ -22,7 +24,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.AfterClass
 import org.junit.Assert.*
+import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,14 +40,41 @@ class BatchScanRegressionTest {
     @get:Rule val intents = IntentsRule()
     private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private fun video(name: String): Uri {
-        val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        val id = ctx.contentResolver.query(collection,arrayOf("_id"),"_display_name=?", arrayOf(name),null)!!.use {
-            check(it.moveToFirst()) { "Missing fixture $name" }
-            it.getLong(0)
+    companion object {
+        private val videos = mutableMapOf<String, Uri>()
+
+        @BeforeClass @JvmStatic fun stageVideos() {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            val resolver = instrumentation.targetContext.contentResolver
+            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            for (name in listOf("Batch_Match.mp4", "Batch_Empty.mp4")) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/CompilationQA/")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = checkNotNull(resolver.insert(collection, values))
+                videos[name] = uri
+                val fixture = instrumentation.uiAutomation.executeShellCommand("cat /data/local/tmp/CompilationQA/$name")
+                val bytes = ParcelFileDescriptor.AutoCloseInputStream(fixture).use { input ->
+                    checkNotNull(resolver.openOutputStream(uri)).use { output -> input.copyTo(output) }
+                }
+                check(bytes > 0) { "Empty fixture $name" }
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                check(resolver.update(uri, values, null, null) == 1)
+            }
         }
-        return Uri.withAppendedPath(collection,id.toString())
+
+        @AfterClass @JvmStatic fun removeVideos() {
+            val resolver = InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+            videos.values.forEach { resolver.delete(it, null, null) }
+            videos.clear()
+        }
     }
+
+    private fun video(name: String): Uri = videos.getValue(name)
 
     @Test fun compareScanTimeAndExactCuts() = runBlocking {
         val source = video("Batch_Match.mp4")
