@@ -61,6 +61,57 @@ class BatchScanRegressionTest {
         }
     }
 
+    @Test fun onePickedVideoKeepsItsScanAreaAfterReopeningAndCancellingAnEdit() {
+        val prefs = ctx.getSharedPreferences("roi_prefs",android.content.Context.MODE_PRIVATE)
+        val areas = SavedScanArea(prefs)
+        val original = areas.load(null)
+        fun pick(name: String) {
+            val intent = Intent().apply { clipData = ClipData.newRawUri("Video",video(name)) }
+            Intents.intending(hasAction(Intent.ACTION_OPEN_DOCUMENT)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK,intent))
+            onView(withId(R.id.selectButton)).perform(click())
+        }
+        fun openEditor() {
+            onView(withId(R.id.menuButton)).perform(click())
+            onView(androidx.test.espresso.matcher.ViewMatchers.withText("Change scan area")).perform(click())
+            val deadline = SystemClock.elapsedRealtime() + 30_000
+            while (true) {
+                var ready = false
+                onView(withId(android.R.id.button1)).check { v,_ -> ready = v.isEnabled }
+                if (ready) break
+                check(SystemClock.elapsedRealtime() < deadline) { "Preview did not load" }
+                SystemClock.sleep(100)
+            }
+        }
+        val areaView = onView(androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom(ScanAreaView::class.java))
+        val point = { fx: Float, fy: Float -> androidx.test.espresso.action.CoordinatesProvider { v ->
+            val xy = IntArray(2)
+            v.getLocationOnScreen(xy)
+            floatArrayOf(xy[0] + fx*v.width,xy[1] + fy*v.height)
+        } }
+        fun draw(start: Float, end: Float) {
+            areaView.perform(androidx.test.espresso.action.GeneralSwipeAction(androidx.test.espresso.action.Swipe.SLOW,
+                point(start,.35f),point(end,.61f),androidx.test.espresso.action.Press.FINGER))
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                pick("Batch_Match.mp4")
+                onView(withId(R.id.processButton)).check { v,_ -> assertTrue(v.isEnabled) }
+                openEditor()
+                draw(.30f,.58f)
+                onView(withId(android.R.id.button1)).perform(click())
+                val changed = areas.load(null)
+                assertNotEquals(original,changed)
+                scenario.recreate()
+                pick("Batch_Empty.mp4")
+                openEditor()
+                areaView.check { v,_ -> assertEquals(changed,(v as ScanAreaView).area) }
+                draw(.65f,.86f)
+                onView(withId(android.R.id.button2)).perform(click())
+                assertEquals(changed,areas.load(null))
+            }
+        } finally { areas.save(original) }
+    }
+
     @Test fun failedAndEmptyVideosDoNotBlockExportAfterRecreation() {
         val empty = video("Batch_Empty.mp4")
         val match = video("Batch_Match.mp4")

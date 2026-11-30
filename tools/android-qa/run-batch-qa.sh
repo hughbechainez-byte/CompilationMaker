@@ -26,4 +26,4 @@ report=$(mktemp)
 device shell am instrument -w -r -e class com.example.compilationmaker.BatchScanRegressionTest \
     com.hughbechainez.compilationmaker.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"
 device logcat -d -s BatchScanQA:I
-grep -Eq 'OK \(2 tests\)' "$report"
+grep -Eq 'OK \(3 tests\)' "$report"
