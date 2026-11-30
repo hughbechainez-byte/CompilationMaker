@@ -1,0 +1,127 @@
+package com.example.compilationmaker
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+internal data class BatchItem(val id: UUID, val uri: String, val name: String, val path: String)
+
+internal data class BatchPlan(val id: String, val items: List<BatchItem>, val area: String, val profile: String,
+                              val quality: Int, val format: Int, val style: Int) {
+    val workName get() = "compilation_batch_$id"
+
+    fun json() = JSONObject().put("id", id).put("area", area).put("profile", profile)
+        .put("quality",quality).put("format",format).put("style",style).put("items", JSONArray().apply {
+            items.forEach { put(JSONObject().put("id",it.id.toString()).put("uri",it.uri).put("name",it.name).put("path",it.path)) }
+        }).toString()
+
+    companion object {
+        fun parse(raw: String): BatchPlan {
+            val j = JSONObject(raw)
+            val rows = j.getJSONArray("items")
+            val items = (0 until rows.length()).map { i ->
+                val row = rows.getJSONObject(i)
+                BatchItem(UUID.fromString(row.getString("id")),row.getString("uri"),row.getString("name"),row.getString("path"))
+            }
+            return BatchPlan(j.getString("id"),items,j.getString("area"),j.getString("profile"),
+                j.getInt("quality"),j.getInt("format"),j.getInt("style"))
+        }
+    }
+}
+
+internal enum class BatchOutcome { SAVED, NO_MATCHES, FAILED, CANCELLED }
+internal data class BatchResult(val outcome: BatchOutcome, val detail: String)
+internal data class ItemProgress(val percent: Int, val result: BatchResult? = null)
+internal fun batchPercent(items: List<ItemProgress>): Int {
+    if (items.isEmpty()) return 0
+    return (items.sumOf { if (it.result != null) 100L else it.percent.coerceIn(0,99).toLong() } / items.size).toInt()
+}
+
+internal fun sourceDisplayName(context: Context, uri: Uri): String = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+    }
+}.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Video"
+
+internal class BatchQueue(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("batch_queue", Context.MODE_PRIVATE)
+    private val manager = WorkManager.getInstance(context.applicationContext)
+
+    fun focused(): BatchPlan? = prefs.getString("focused",null)?.let { id -> plan(id) }
+    fun leaveResults() { prefs.edit().remove("focused").apply() }
+    fun history(): List<BatchPlan> = prefs.all.keys.filter { it.startsWith("plan:") }.sortedDescending()
+        .mapNotNull { plan(it.removePrefix("plan:")) }
+    private fun plan(id: String) = prefs.getString("plan:$id",null)?.let(BatchPlan::parse)
+
+    fun remember(plan: BatchPlan) {
+        check(prefs.edit().putString("plan:${plan.id}",plan.json()).putString("focused",plan.id).commit()) {
+            "Could not save the batch queue"
+        }
+    }
+
+    // The plan and request IDs are durable before enqueue. Replaying a pending submission is idempotent.
+    fun ensureEnqueued(plan: BatchPlan) {
+        if (prefs.getBoolean("submitted:${plan.id}",false)) return
+        val requests = plan.items.map { item ->
+            OneTimeWorkRequestBuilder<CompilationWorker>().setId(item.id).setInputData(workDataOf(
+                KEY_BATCH_ID to plan.id,
+                CompilationWorker.KEY_SOURCE_URI to item.uri,
+                CompilationWorker.KEY_SCAN_WINDOW to plan.area,
+                CompilationWorker.KEY_CHECKPOINT_INTERVAL_MS to 30_000L,
+                CompilationWorker.KEY_SCANNER_PROFILE_ID to plan.profile,
+                CompilationWorker.KEY_QUALITY_ORDINAL to plan.quality,
+                CompilationWorker.KEY_FORMAT_ORDINAL to plan.format,
+                CompilationWorker.KEY_TRANSITION_STYLE_ORDINAL to plan.style,
+                CompilationJobContract.KEY_EXPECTED_OUTPUT_PATH to item.path
+            )).build()
+        }
+        var chain = manager.beginUniqueWork(plan.workName, ExistingWorkPolicy.KEEP, requests.first())
+        requests.drop(1).forEach { chain = chain.then(it) }
+        chain.enqueue().result.get()
+        check(prefs.edit().putBoolean("submitted:${plan.id}",true).commit())
+    }
+
+    fun result(id: UUID): BatchResult? = prefs.getString("result:$id",null)?.let {
+        val j = JSONObject(it)
+        BatchResult(BatchOutcome.valueOf(j.getString("outcome")), j.optString("detail"))
+    }
+
+    fun finish(id: UUID, result: BatchResult) {
+        val value = JSONObject().put("outcome",result.outcome.name).put("detail",result.detail).toString()
+        check(prefs.edit().putString("result:$id",value).commit()) { "Could not save the video result" }
+    }
+
+    fun outcome(data: Data): BatchResult = when {
+        !data.getString(CompilationWorker.KEY_OUTPUT_PATH).isNullOrEmpty() ->
+            BatchResult(BatchOutcome.SAVED,"Ready to open or save")
+        data.getBoolean(CompilationWorker.KEY_NO_TRANSITIONS_DETECTED,false) ->
+            BatchResult(BatchOutcome.NO_MATCHES,"No matching transitions")
+        else -> BatchResult(BatchOutcome.FAILED,data.getString(CompilationWorker.KEY_ERROR_MESSAGE) ?: "Compilation failed")
+    }
+
+    fun progress(item: BatchItem, info: WorkInfo?): ItemProgress {
+        val saved = result(item.id)
+        if (saved != null) return ItemProgress(100,saved)
+        val terminal = when (info?.state) {
+            WorkInfo.State.CANCELLED -> BatchResult(BatchOutcome.CANCELLED,"Cancelled")
+            WorkInfo.State.FAILED, WorkInfo.State.SUCCEEDED -> outcome(info.outputData)
+            else -> null
+        }
+        if (terminal != null) finish(item.id,terminal)
+        return ItemProgress(info?.progress?.getInt(CompilationWorker.KEY_PROGRESS_PERCENT,0) ?: 0,terminal)
+    }
+
+    companion object {
+        const val KEY_BATCH_ID = "compilationBatchId"
+    }
+}

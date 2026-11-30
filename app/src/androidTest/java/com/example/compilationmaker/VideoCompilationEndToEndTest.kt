@@ -39,13 +39,13 @@ class VideoCompilationEndToEndTest {
     @get:Rule val intentsRule = IntentsRule()
 
     @Test
-    fun oneMinuteCheckpointFlowExportsVideoA() {
-        runVideoAFlow("Canonical Fast PTS (30s)")
+    fun originalThirtySecondScanExportsVideoA() {
+        runVideoAFlow("Fast 30s")
     }
 
     @Test
-    fun monotonicTurboFlowExportsVideoA() {
-        runVideoAFlow("Monotonic Turbo PTS (3m adaptive, persistent 1→N)")
+    fun roiReuseScanExportsVideoA() {
+        runVideoAFlow("Fast 30s · ROI reuse")
     }
 
     private fun runVideoAFlow(scanProfileLabel: String) {

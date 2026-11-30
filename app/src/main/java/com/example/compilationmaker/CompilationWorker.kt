@@ -27,7 +27,29 @@ class CompilationWorker(
     params: WorkerParameters
 ) : CoroutineWorker(context, params) {
 
+    private var lastPublishedPercent = 0
+    private var lastProgressStage = ""
+    private var lastProgressTime = 0L
+    private var lastNotificationStage = ""
+    private var lastNotificationTime = 0L
+
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        if (inputData.getString(BatchQueue.KEY_BATCH_ID) == null) return@withContext compileVideo()
+        val queue = BatchQueue(applicationContext)
+        if (queue.result(id) != null) return@withContext Result.success()
+        val result = compileVideo()
+        val data = when (result) {
+            is Result.Success -> result.outputData
+            is Result.Failure -> result.outputData
+            else -> return@withContext result
+        }
+        queue.finish(id, queue.outcome(data))
+        // WorkManager dependencies require scheduler success to start the next video.
+        // The per-video outcome, including failure or no matches, is already durable.
+        Result.success()
+    }
+
+    private suspend fun compileVideo(): Result = withContext(Dispatchers.IO) {
         val workId = id.toString()
         val jobStore = CompilationJobStore(applicationContext)
         promoteToForeground("starting", "Preparing compilation", 0)?.let {
@@ -160,6 +182,9 @@ class CompilationWorker(
             }
 
             val windows = scanResult.segments
+            AppLog.i(applicationContext,"CompilationWorker",
+                "[clip plan] candidates=${scanResult.candidateCount} confirmed=${scanResult.confirmedTransitionCount} " +
+                "timestamps=${scanResult.candidateTimestampsMs} windows=$windows")
             if (windows.isEmpty()) {
                 val decision = decidePipelineTerminalOutcome(
                     candidateCount = scanResult.candidateCount,
@@ -217,7 +242,7 @@ class CompilationWorker(
                 transitionStyle = transitionStyle,
                 outputFile = expectedOutputFile
             ) { message, percent ->
-                val exportPercent = ((percent * 0.35f) + 55f).toInt().coerceIn(55, 95)
+                val exportPercent = percent.coerceIn(55, 95)
                 setProgressCompat("export", message, exportPercent, fallbackUsed)
                 setForegroundCompat("export", message, exportPercent, fallbackUsed)
                 if (!isActive) throw CancellationException("Job cancelled")
@@ -227,6 +252,8 @@ class CompilationWorker(
             setProgressCompat("verify", "Verifying compilation output", 96, fallbackUsed)
             setForegroundCompat("verify", "Verifying compilation output", 96, fallbackUsed)
             val verifiedOutput = engine.verifyCompilationOutput(renderedOutput.file)
+            AppLog.i(applicationContext,"CompilationWorker",
+                "[verify] output=${verifiedOutput.uri} bytes=${verifiedOutput.sizeBytes} durationMs=${verifiedOutput.durationMs}")
             val evidence = OutputVerificationEvidence(
                 uri = verifiedOutput.uri,
                 exists = verifiedOutput.file.exists(),
@@ -297,7 +324,6 @@ class CompilationWorker(
             }
             setProgressCompat(terminalPhase, completionMessage, 100, fallbackUsed, terminalState)
             setForegroundCompat(terminalPhase, completionMessage, 100, fallbackUsed, terminalState)
-
             // Record successful source→export pair for batch cleanup. Deletion is prompted in UI.
             runCatching {
                 val history = SourceHistoryStore(applicationContext)
@@ -480,6 +506,7 @@ class CompilationWorker(
         }.getOrNull() ?: ScanWindow(0.0f, 0.8f, 0.10f, 0.30f)
     }
 
+    @Synchronized
     private fun setProgressCompat(
         phase: String,
         message: String,
@@ -488,10 +515,12 @@ class CompilationWorker(
         pipelineState: CompilationPipelineState = pipelineStateForProgressPhase(phase)
     ) {
         if (percent < 0 || percent > 100) return
-        val safePercent = monotonicProgressPercent(
-            CompilationJobStore(applicationContext).load()?.takeIf { it.workId == id.toString() }?.progressPercent ?: 0,
-            percent
-        )
+        val safePercent = maxOf(lastPublishedPercent,percent)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (phase == lastProgressStage && safePercent < 100 && now-lastProgressTime < 250L) return
+        lastProgressStage = phase
+        lastProgressTime = now
+        lastPublishedPercent = safePercent
         AppLog.i(applicationContext, "CompilationWorker", "[$phase] $message ($safePercent%) fallback=$fallbackUsed")
         CompilationJobStore(applicationContext).updateState(
             id.toString(),
@@ -520,6 +549,7 @@ class CompilationWorker(
         setProgressAsync(data)
     }
 
+    @Synchronized
     private fun setForegroundCompat(
         phase: String,
         message: String,
@@ -527,11 +557,11 @@ class CompilationWorker(
         fallbackUsed: Boolean = false,
         pipelineState: CompilationPipelineState = pipelineStateForProgressPhase(phase)
     ) {
-        val safePercent = monotonicProgressPercent(
-            CompilationJobStore(applicationContext).load()?.takeIf { it.workId == id.toString() }?.progressPercent ?: 0,
-            percent
-        )
-        publishProgressData(phase, message, safePercent, fallbackUsed, pipelineState)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (phase == lastNotificationStage && percent < 100 && now-lastNotificationTime < 1000L) return
+        lastNotificationStage = phase
+        lastNotificationTime = now
+        val safePercent = maxOf(lastPublishedPercent, percent)
         val notification = compileNotification(phase, message, safePercent)
         setForegroundAsync(createForegroundInfo(notification))
     }

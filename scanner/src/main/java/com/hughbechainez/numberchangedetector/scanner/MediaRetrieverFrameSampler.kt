@@ -1,8 +1,6 @@
 package com.hughbechainez.numberchangedetector.scanner
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -39,24 +37,24 @@ class MediaRetrieverFrameSampler(
     override suspend fun frameAt(
         timeMs: Long,
         targetWidthPx: Int,
-        exactPresentationTime: Boolean
+        exactPresentationTime: Boolean,
+        keyframeOnly: Boolean
     ): FrameSample? = withContext(Dispatchers.IO) {
         val safeTimeMs = timeMs.coerceIn(0L, metadata.durationMs)
         if (exactPresentationTime && safeTimeMs !in enumeratedPresentationTimesMs) {
             return@withContext null
         }
-        val sourceWidth = metadata.encodedWidth.coerceAtLeast(1)
-        val sourceHeight = metadata.encodedHeight.coerceAtLeast(1)
+        val portraitRotation = metadata.rotationDegrees == 90 || metadata.rotationDegrees == 270
+        val sourceWidth = if (portraitRotation) metadata.encodedHeight else metadata.encodedWidth
+        val sourceHeight = if (portraitRotation) metadata.encodedWidth else metadata.encodedHeight
         val width = targetWidthPx.coerceAtLeast(64)
         val height = max(1, (sourceHeight.toFloat() * width / sourceWidth).toInt())
-        // Coarse checkpoints: CLOSEST_SYNC jumps to keyframes (much faster seeks).
-        // Refinement / exact PTS: CLOSEST for frame-accurate boundaries.
-        val option = if (exactPresentationTime) {
-            MediaMetadataRetriever.OPTION_CLOSEST
-        } else {
-            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-        }
         val raw = runCatching {
+            val option = if (keyframeOnly) {
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            } else {
+                MediaMetadataRetriever.OPTION_CLOSEST
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 retriever.getScaledFrameAtTime(
                     safeTimeMs * 1_000L,
@@ -69,12 +67,10 @@ class MediaRetrieverFrameSampler(
             }
         }.getOrNull() ?: return@withContext null
 
-        val upright = rotate(raw, metadata.rotationDegrees)
-        if (upright !== raw) raw.recycle()
         FrameSample(
             requestedTimeMs = safeTimeMs,
             presentationTimeMs = safeTimeMs.takeIf { exactPresentationTime },
-            bitmap = upright
+            bitmap = raw
         )
     }
 
@@ -102,12 +98,6 @@ class MediaRetrieverFrameSampler(
         } finally {
             extractor.release()
         }
-    }
-
-    private fun rotate(source: Bitmap, degrees: Int): Bitmap {
-        if (degrees == 0) return source
-        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
     override fun close() {

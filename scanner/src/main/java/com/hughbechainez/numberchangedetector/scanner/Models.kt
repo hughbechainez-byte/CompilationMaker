@@ -33,7 +33,9 @@ enum class ScanProfile(val label: String, val checkpointIntervalMs: Long) {
     MONOTONIC_3_MIN("Monotonic turbo - adaptive 3 minute skim", 180_000L),
     QUICK_5_MIN("Experimental Quick - adaptive 5 minute skim", 300_000L),
     BALANCED("Balanced - 10 second skim", 10_000L),
-    PRECISE("Precise - 3 second skim", 3_000L)
+    PRECISE("Precise - 3 second skim", 3_000L),
+    FAST_REUSE("Fast 30s · ROI reuse", 30_000L),
+    PIXEL_10_MEDIUM_RISK_SUPERFAST_30S("Legacy superfast 30s", 30_000L)
 }
 
 data class SourceVideoMetadata(
@@ -107,7 +109,8 @@ data class ScanMetrics(
     val ocrInferenceCount: Int,
     val candidateCount: Int,
     val confirmedTransitionCount: Int,
-    val videoToWallSpeed: Float
+    val videoToWallSpeed: Float,
+    val reusedRoiCount: Int = 0
 )
 
 data class TransitionDetectionRequest(
@@ -116,7 +119,9 @@ data class TransitionDetectionRequest(
     val profile: ScanProfile,
     val targetFrameWidthPx: Int = 640,
     val fallbackFrameWidthPx: Int = 640,
-    val maxParallelRefinements: Int = 1
+    val maxParallelRefinements: Int = 1,
+    val useKeyframeCoarseSeeking: Boolean = false,
+    val retryFailedBracketsWithExact: Boolean = false
 )
 
 data class TransitionDetectionResult(
@@ -166,7 +171,8 @@ interface FrameSampler : AutoCloseable {
     suspend fun frameAt(
         timeMs: Long,
         targetWidthPx: Int,
-        exactPresentationTime: Boolean = false
+        exactPresentationTime: Boolean = false,
+        keyframeOnly: Boolean = false
     ): FrameSample?
     fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long>
 }

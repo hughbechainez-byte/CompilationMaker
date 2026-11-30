@@ -9,26 +9,10 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 class CheckpointProfilesTest {
     @Test
-    fun canonicalPtsProfilesAreRestoredInOrder() {
+    fun offersOnlyOriginalAndCachedThirtySecondProfiles() {
         val profiles = compilationScanProfiles()
-        val canonical = profiles.filter { it.mode == ScanMode.StableCheckpoint }
-
-        assertEquals(
-            listOf(
-                "Canonical Fast PTS (30s)",
-                "Monotonic Turbo PTS (3m adaptive, persistent 1→N)",
-                "Experimental Quick Mode (5m adaptive + parallel hardware)",
-                "Canonical Balanced PTS (10s)",
-                "Canonical Precise PTS (3s)"
-            ),
-            canonical.map { it.label }
-        )
-        assertEquals(listOf(30_000L, 180_000L, 300_000L, 10_000L, 3_000L), canonical.map { it.frameStepMs })
-        assertEquals(
-            listOf("FAST", "MONOTONIC_3_MIN", "QUICK_5_MIN", "BALANCED", "PRECISE"),
-            canonical.map { it.scannerProfileId }
-        )
-        assertTrue(canonical.all { it.scannerProfileId != null })
+        assertEquals(listOf("FAST_REUSE", "FAST"),profiles.map { it.scannerProfileId })
+        assertTrue(profiles.all { it.frameStepMs == 30_000L && it.mode == ScanMode.StableCheckpoint })
     }
 
     @Test

@@ -25,13 +25,13 @@ class CompilationLifecycleSourceTest {
     }
 
     @Test
-    fun roiInitializationIsGuardedBeforeAndAfterAsyncCapture() {
-        val source = sourceRoot.resolve("MainActivity.kt").readText()
-
-        assertTrue(source.contains("WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED"))
-        assertTrue(source.contains("if (!canInitializeRoiUi())"))
-        assertTrue(source.contains("if (!canInitializeRoiUi()) return@launch"))
-        assertTrue(source.contains("frame?.recycle()"))
+    fun scanAreaChangesOnlyAfterConfirmingTheMenuEditor() {
+        val ui = sourceRoot.resolve("MainActivity.kt").readText()
+        val editor = sourceRoot.resolve("ScanAreaEditor.kt").readText()
+        assertTrue(ui.contains("areaStore.save(chosen)"))
+        assertFalse(ui.contains("restoreRoiState("))
+        assertTrue(editor.contains("onSave(editor.area)"))
+        assertTrue(editor.contains("version != generation || !dialog.isShowing"))
     }
 
     @Test
@@ -47,21 +47,11 @@ class CompilationLifecycleSourceTest {
 
     @Test
     fun postScanStagesAndTerminalReturnsRemainExplicitlyLogged() {
-        val activity = sourceRoot.resolve("MainActivity.kt").readText()
         val worker = sourceRoot.resolve("CompilationWorker.kt").readText()
-        listOf(
-            "[finalize] candidate count=",
-            "[finalize] candidate timestamps=",
-            "[finalize] beginning candidate merge",
-            "[finalize] number confirmation completed",
-            "[finalize] confirmed transitions=",
-            "[clip plan] generating clips",
-            "[clip plan] clip start/end timestamps=",
-            "[export] beginning",
-            "[export] destination URI/path=",
-            "[verify] output exists=",
-            "[verify] output duration="
-        ).forEach { required -> assertTrue("Missing log: $required", activity.contains(required)) }
+        val engine = sourceRoot.resolve("CompilationModels.kt").readText()
+        assertTrue(worker.contains("[clip plan] candidates="))
+        assertTrue(worker.contains("[verify] output="))
+        assertTrue(engine.contains("[export] exporter=media3-transformer"))
         assertTrue(worker.contains("[worker] returning success"))
         assertTrue(worker.contains("[worker] returning failure"))
         assertTrue(worker.contains("[worker] returning cancelled"))

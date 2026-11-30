@@ -63,8 +63,15 @@ internal class CanonicalScannerBridge(private val context: Context) {
         coreActivity: (CoreActivityEvent) -> Unit = {}
     ): CanonicalScanBridgeResult {
         val profile = canonicalProfileFor(requestedIntervalMs, requestedProfileId)
-        val quickMode = profile == DetectorScanProfile.QUICK_5_MIN
-        val fastMode = profile == DetectorScanProfile.FAST || profile == DetectorScanProfile.MONOTONIC_3_MIN
+        val fast30 = profile == DetectorScanProfile.FAST || profile == DetectorScanProfile.FAST_REUSE
+        val legacyFast = profile == DetectorScanProfile.PIXEL_10_MEDIUM_RISK_SUPERFAST_30S
+        val targetFrameWidthPx = when {
+            fast30 || legacyFast -> 320
+            profile == DetectorScanProfile.QUICK_5_MIN -> 384
+            else -> 640
+        }
+        val effectiveParallelism = canonicalAdaptiveRefinementParallelism(context)
+            .coerceAtMost(if (profile == DetectorScanProfile.FAST) 2 else 3)
         val result = CornerNumberTransitionDetector(context).detectWithCoreActivity(
             request = TransitionDetectionRequest(
                 sourceUri = sourceUri,
@@ -75,17 +82,11 @@ internal class CanonicalScannerBridge(private val context: Context) {
                     heightFraction = scanWindow.heightPercent
                 ),
                 profile = profile,
-                // Fast / Turbo / Quick share the tighter 320px coarse path on high-end devices.
-                targetFrameWidthPx = when {
-                    quickMode || fastMode -> CANONICAL_FAST_MODE_FRAME_WIDTH_PX
-                    else -> 640
-                },
+                targetFrameWidthPx = targetFrameWidthPx,
                 fallbackFrameWidthPx = 640,
-                // Parallel refinement + parallel coarse for Fast and Quick (thermal-aware).
-                maxParallelRefinements = when {
-                    quickMode || fastMode -> canonicalQuickModeParallelism(context)
-                    else -> 1
-                }
+                maxParallelRefinements = effectiveParallelism,
+                useKeyframeCoarseSeeking = fast30 || legacyFast,
+                retryFailedBracketsWithExact = fast30
             ),
             onProgress = { detectorProgress ->
                 val mapped = mapCanonicalProgress(detectorProgress)
@@ -94,6 +95,14 @@ internal class CanonicalScannerBridge(private val context: Context) {
             onCoreActivity = { event -> coreActivity(event) }
         )
         val plan = mapCanonicalResult(result)
+        AppLog.i(
+            context,
+            "CanonicalScannerBridge",
+            "[canonical] completed profile=${profile.name} requestedProfile=${requestedProfileId ?: profile.name} " +
+                "lanes=$effectiveParallelism coarseWidth=$targetFrameWidthPx " +
+                "decodedFrames=${result.metrics.decodedFrameCount} ocrCalls=${result.metrics.ocrInferenceCount} " +
+                "checkpointCount=${result.metrics.checkpointCount} transitions=${result.transitions.size}"
+        )
         val reportPath = persistCanonicalReport(context, result, plan)
         return plan.copy(reportPath = reportPath)
     }
@@ -114,30 +123,28 @@ internal fun canonicalProfileFor(
 }
 
 internal fun canonicalProfileLabel(profile: DetectorScanProfile): String = when (profile) {
-    DetectorScanProfile.FAST -> "Canonical Fast PTS (30s)"
-    DetectorScanProfile.MONOTONIC_3_MIN -> "Monotonic Turbo PTS (3m adaptive, persistent 1→N)"
-    DetectorScanProfile.QUICK_5_MIN -> "Pixel 10 Pro [LOW RISK]: Parallel lanes (QUICK 5m)"
+    DetectorScanProfile.FAST -> "Fast 30s"
+    DetectorScanProfile.FAST_REUSE -> "Fast 30s · ROI reuse"
+    DetectorScanProfile.MONOTONIC_3_MIN -> "Pixel 10 Experimental - MONOTONIC 3m"
+    DetectorScanProfile.QUICK_5_MIN -> "Pixel 10 Experimental - QUICK 5m"
+    DetectorScanProfile.PIXEL_10_MEDIUM_RISK_SUPERFAST_30S -> "Pixel 10 Experimental - MEDIUM RISK - Superfast 30s"
     DetectorScanProfile.BALANCED -> "Canonical Balanced PTS (10s)"
     DetectorScanProfile.PRECISE -> "Canonical Precise PTS (3s)"
 }
 
-internal fun canonicalQuickModeParallelism(context: Context): Int {
+internal fun canonicalAdaptiveRefinementParallelism(context: Context): Int {
     val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
     val thermalSevere = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         (power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >= PowerManager.THERMAL_STATUS_SEVERE
     } else false
     if (thermalSevere) return 1
-    // Pixel 10 Pro / Tensor G5 class: use more independent decoder+OCR lanes while cool.
     return when {
-        cores >= 8 -> 6
-        cores >= 6 -> 4
+        cores >= 8 -> 3
         cores >= 4 -> 2
         else -> 1
     }
 }
-
-private const val CANONICAL_FAST_MODE_FRAME_WIDTH_PX = 320
 
 internal fun mapCanonicalProgress(progress: DetectionProgress): CanonicalScanProgress {
     val state = when (progress.phase) {
@@ -240,6 +247,7 @@ internal fun canonicalReportJson(
         put("checkpointCount", result.metrics.checkpointCount)
         put("decodedFrameCount", result.metrics.decodedFrameCount)
         put("ocrInferenceCount", result.metrics.ocrInferenceCount)
+        put("reusedRoiCount", result.metrics.reusedRoiCount)
         put("candidateCount", result.metrics.candidateCount)
         put("confirmedTransitionCount", result.metrics.confirmedTransitionCount)
         put("acceptedTransitions", result.transitions.size)
