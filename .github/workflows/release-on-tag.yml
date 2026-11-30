@@ -4,7 +4,6 @@ on:
   push:
     tags: ["v*"]
     branches: ["qa/v*", "release/v*"]
-  create:
 
 permissions:
   contents: write

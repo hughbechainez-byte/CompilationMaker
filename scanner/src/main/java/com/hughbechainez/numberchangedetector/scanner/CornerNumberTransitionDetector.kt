@@ -53,6 +53,7 @@ class CornerNumberTransitionDetector(
         val decodedFrames = AtomicInteger(0)
         val ocrInferences = AtomicInteger(0)
         val reusedCrops = AtomicInteger(0)
+        val coarseOverlays = CoarseOverlayCache()
         val reusePixels = request.profile == ScanProfile.FAST_REUSE
         val roi = request.roi.normalized()
 
@@ -159,14 +160,17 @@ class CornerNumberTransitionDetector(
                         )
                         val cropped = crop(frame.bitmap, roi)
                         try {
+                            val shape = if (reusePixels && !exactPresentationTime) coarseOverlays.shape(cropped) else null
                             if (reusePixels) {
-                                val previous = lane.pixels.match(cropped, aggressive)
+                                val samePixels = lane.pixels.match(cropped, aggressive)
+                                val previous = samePixels ?: coarseOverlays.match(shape)
+
                                 if (previous != null) {
                                     reusedCrops.incrementAndGet()
                                     return previous.copy(
                                         requestedTimeMs = safeTime,
                                         actualFramePtsMs = frame.presentationTimeMs.takeIf { exactPresentationTime },
-                                        branch = "identical-roi",
+                                        branch = if (samePixels != null) "identical-roi" else "confirmed-coarse-overlay",
                                         elapsedMs = 0
                                     ).also { cache[safeTime] = it }
                                 }
@@ -215,7 +219,10 @@ class CornerNumberTransitionDetector(
                                     topologyDecision = recognition.topologyDecision?.name
                                 ).also {
                                     cache[safeTime] = it
-                                    if (reusePixels) lane.pixels.remember(it)
+                                    if (reusePixels) {
+                                        lane.pixels.remember(it)
+                                        coarseOverlays.observe(shape, it)
+                                    }
                                 }
                             } finally {
                                 if (prepared !== cropped && !prepared.isRecycled) prepared.recycle()
@@ -319,6 +326,7 @@ class CornerNumberTransitionDetector(
                                 recognizeWithLane(lane, timeMs, exact, aggressive)
                             },
                             emitCore = ::emitCore,
+                            groupedConfirmation = reusePixels,
                             candidateIndex = index + 1,
                             candidateCount = brackets.size
                         )
@@ -564,6 +572,7 @@ class CornerNumberTransitionDetector(
         durationMs: Long,
         recognize: suspend (Long, Boolean, Boolean) -> DigitEvidence,
         emitCore: suspend (CoreActivityEvent) -> Unit,
+        groupedConfirmation: Boolean,
         candidateIndex: Int,
         candidateCount: Int
     ): TransitionMark? {
@@ -656,7 +665,8 @@ class CornerNumberTransitionDetector(
             searchStart = searchStart,
             searchEnd = searchEnd,
             sourceLastIndex = sampleTimes.lastIndex,
-            targetNumber = bracket.toNumber
+            targetNumber = bracket.toNumber,
+            groupNegativeProbes = groupedConfirmation
         ) { index ->
             emitCore(
                 CoreActivityEvent(

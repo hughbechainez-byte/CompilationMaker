@@ -255,10 +255,20 @@ internal suspend fun findFirstPersistentTargetIndex(
     searchEnd: Int,
     sourceLastIndex: Int,
     targetNumber: Int,
+    groupNegativeProbes: Boolean = false,
     valueAt: suspend (Int) -> Int?
 ): Int? {
     if (searchStart > searchEnd) return null
-    for (index in searchStart..searchEnd) {
+    var nextIndex = searchStart
+    while (nextIndex <= searchEnd) {
+        val index = nextIndex++
+        // Three non-persistent starting positions are ruled out by two negative neighbours.
+        // The first position could not form a confirming pair even if it matched.
+        if (groupNegativeProbes && index + 2 <= searchEnd &&
+            valueAt(index + 1) != targetNumber && valueAt(index + 2) != targetNumber) {
+            nextIndex = index + 3
+            continue
+        }
         if (valueAt(index) != targetNumber) continue
         if (index == sourceLastIndex) return index
 

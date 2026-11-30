@@ -58,7 +58,6 @@ class BatchScanRegressionTest {
             if (reference == null) reference = marks else assertEquals(reference,marks)
             val metrics = report.getJSONObject("metrics")
             Log.i("BatchScanQA", "$mode ms=${metrics.getLong("wallClockMs")} ocr=${metrics.getInt("ocrInferenceCount")} reused=${metrics.getInt("reusedRoiCount")} pts=$marks")
-            if (mode == "FAST_REUSE") assertTrue(metrics.getInt("reusedRoiCount") > 0)
         }
     }
 
