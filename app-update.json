@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.34",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.34",
+  "version": "v0.17.40",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.40",
   "apk": {
-    "url": ""
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.40/CompilationMaker-v0.17.40.apk"
   },
-  "notes": "Batch compilation, richer PiP status, and compiled/original review with explicit deletion consent.",
+  "notes": "Batch compilation continues after unreadable videos or videos with no matching cuts. Choose Fast 30s or the new Fast 30s · ROI reuse. Your selected scan area carries across videos and restarts. Change it under More options → Change scan area. Picture-in-picture shows live progress and the current batch video.",
   "updates": [
+    {
+      "version": "v0.17.40",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.40",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.40/CompilationMaker-v0.17.40.apk",
+      "notes": "Batch compilation continues after unreadable videos or videos with no matching cuts. Choose Fast 30s or the new Fast 30s · ROI reuse. Your selected scan area carries across videos and restarts. Change it under More options → Change scan area. Picture-in-picture shows live progress and the current batch video."
+    },
     {
       "version": "v0.17.34",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.34",
