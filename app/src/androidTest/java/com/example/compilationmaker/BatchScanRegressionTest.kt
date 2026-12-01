@@ -31,6 +31,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.UUID
 
 /** Fixtures: first 130s of Release fixture A (stream copy) and 65s of blank H.264 video. */
 @RunWith(AndroidJUnit4::class)
@@ -42,6 +43,7 @@ class BatchScanRegressionTest {
 
     companion object {
         private val videos = mutableMapOf<String, Uri>()
+        private val fixtureFolder = "Movies/CompilationQA/" + UUID.randomUUID()
 
         @BeforeClass @JvmStatic fun stageVideos() {
             val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -51,7 +53,7 @@ class BatchScanRegressionTest {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                     put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/CompilationQA/")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "$fixtureFolder/")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 val uri = checkNotNull(resolver.insert(collection, values))
@@ -68,8 +70,17 @@ class BatchScanRegressionTest {
         }
 
         @AfterClass @JvmStatic fun removeVideos() {
-            val resolver = InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
-            videos.values.forEach { resolver.delete(it, null, null) }
+            // Android can require separate consent to delete an indexed MediaStore row.
+            // Clean only this run's fixture files with the same shell used to stage them.
+            val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            fun shell(command: String): String =
+                ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
+                    .bufferedReader().use { it.readText().trim() }
+            val directory = "/sdcard/$fixtureFolder"
+            videos.keys.forEach { name -> shell("rm -f $directory/$name") }
+            val remaining = shell("ls -A $directory")
+            check(remaining.isEmpty()) { "Test fixture cleanup left files in $directory: $remaining" }
+            shell("rmdir $directory")
             videos.clear()
         }
     }
