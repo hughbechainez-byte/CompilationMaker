@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.system.Os
 import androidx.core.app.NotificationCompat
+import androidx.work.Data
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkManager
@@ -18,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -27,6 +29,10 @@ class CompilationWorker(
     params: WorkerParameters
 ) : CoroutineWorker(context, params) {
 
+    private var activeBatchItem: BatchItem? = null
+    private var activeBatchIndex = 0
+    private var activeBatchTotal = 0
+    private val currentWorkId: String get() = activeBatchItem?.id?.toString() ?: id.toString()
     private var lastPublishedPercent = 0
     private var lastProgressStage = ""
     private var lastProgressTime = 0L
@@ -36,6 +42,11 @@ class CompilationWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (inputData.getString(BatchQueue.KEY_BATCH_ID) == null) return@withContext compileVideo()
         val queue = BatchQueue(applicationContext)
+        if (inputData.getBoolean(BatchQueue.KEY_CONTINUOUS_BATCH, false)) {
+            val plan = queue.plan(requireNotNull(inputData.getString(BatchQueue.KEY_BATCH_ID)))
+                ?: return@withContext Result.failure(workDataOf(KEY_ERROR_MESSAGE to "Batch plan missing"))
+            return@withContext compileBatch(queue, plan)
+        }
         if (queue.result(id) != null) return@withContext Result.success()
         val result = compileVideo()
         val data = when (result) {
@@ -49,24 +60,56 @@ class CompilationWorker(
         Result.success()
     }
 
-    private suspend fun compileVideo(): Result = withContext(Dispatchers.IO) {
-        val workId = id.toString()
+    // One WorkRequest owns the foreground service until every item is terminal.
+    // Completed item results are durable, so a rescheduled batch skips them.
+    private suspend fun compileBatch(queue: BatchQueue, plan: BatchPlan): Result = withContext(Dispatchers.IO) {
+        if (plan.items.all { queue.result(it.id) != null }) return@withContext Result.success()
+        activeBatchTotal = plan.items.size
+        promoteToForeground("starting", "Preparing batch", 0)?.let { return@withContext it }
+        for ((index, item) in plan.items.withIndex()) {
+            ensureActive()
+            if (queue.result(item.id) != null) continue
+            activeBatchItem = item
+            activeBatchIndex = index
+            lastPublishedPercent = 0
+            lastProgressStage = ""
+            lastProgressTime = 0L
+            lastNotificationStage = ""
+            lastNotificationTime = 0L
+            setProgressCompat("starting", "Preparing compilation", 0)
+            setForegroundCompat("starting", "Preparing compilation", 0)
+            val result = compileVideo(queue.inputFor(plan,item), alreadyForeground = true)
+            ensureActive()
+            val data = when (result) {
+                is Result.Success -> result.outputData
+                is Result.Failure -> result.outputData
+                else -> return@withContext result
+            }
+            queue.finish(item.id, queue.outcome(data))
+            // Notify the UI only after the per-video result has been persisted.
+            setProgressCompat("item_finished", "Video finished", 100)
+        }
+        Result.success()
+    }
+
+    private suspend fun compileVideo(settings: Data = inputData, alreadyForeground: Boolean = false): Result = withContext(Dispatchers.IO) {
+        val workId = currentWorkId
         val jobStore = CompilationJobStore(applicationContext)
-        promoteToForeground("starting", "Preparing compilation", 0)?.let {
+        if (!alreadyForeground) promoteToForeground("starting", "Preparing compilation", 0)?.let {
             jobStore.updateState(workId, CompilationPipelineState.FAILED, "foreground", FOREGROUND_PROMOTION_ERROR, 0)
             AppLog.i(applicationContext, "CompilationWorker", "[worker] returning failure: $FOREGROUND_PROMOTION_ERROR thread=${Thread.currentThread().name}")
             return@withContext it
         }
 
-        val sourceUriRaw = inputData.getString(KEY_SOURCE_URI)
-        val qualityOrdinal = inputData.getInt(KEY_QUALITY_ORDINAL, ExportQuality.Medium.ordinal)
-        val formatOrdinal = inputData.getInt(KEY_FORMAT_ORDINAL, ExportFormat.Mp4.ordinal)
-        val transitionOrdinal = inputData.getInt(KEY_TRANSITION_STYLE_ORDINAL, TransitionStyle.Instant.ordinal)
-        val scanModeOrdinal = inputData.getInt(KEY_SCAN_MODE, ScanMode.StableCheckpoint.ordinal)
-        val checkpointIntervalMs = inputData.getLong(KEY_CHECKPOINT_INTERVAL_MS, 30_000L)
-        val scannerProfileId = inputData.getString(KEY_SCANNER_PROFILE_ID)
-        val scanWindowRaw = inputData.getString(KEY_SCAN_WINDOW)
-        val expectedOutputPath = inputData.getString(CompilationJobContract.KEY_EXPECTED_OUTPUT_PATH).orEmpty()
+        val sourceUriRaw = settings.getString(KEY_SOURCE_URI)
+        val qualityOrdinal = settings.getInt(KEY_QUALITY_ORDINAL, ExportQuality.Medium.ordinal)
+        val formatOrdinal = settings.getInt(KEY_FORMAT_ORDINAL, ExportFormat.Mp4.ordinal)
+        val transitionOrdinal = settings.getInt(KEY_TRANSITION_STYLE_ORDINAL, TransitionStyle.Instant.ordinal)
+        val scanModeOrdinal = settings.getInt(KEY_SCAN_MODE, ScanMode.StableCheckpoint.ordinal)
+        val checkpointIntervalMs = settings.getLong(KEY_CHECKPOINT_INTERVAL_MS, 30_000L)
+        val scannerProfileId = settings.getString(KEY_SCANNER_PROFILE_ID)
+        val scanWindowRaw = settings.getString(KEY_SCAN_WINDOW)
+        val expectedOutputPath = settings.getString(CompilationJobContract.KEY_EXPECTED_OUTPUT_PATH).orEmpty()
         val expectedOutputFile = expectedOutputPath.takeIf { it.isNotBlank() }?.let(::File)
 
         if (sourceUriRaw.isNullOrBlank()) {
@@ -409,7 +452,7 @@ class CompilationWorker(
                 requestedIntervalMs = scanIntervalMs,
                 requestedProfileId = scannerProfileId,
                 progress = progress,
-                coreActivity = { event -> CoreActivityTelemetry.emit(id.toString(), event) }
+                coreActivity = { event -> CoreActivityTelemetry.emit(currentWorkId, event) }
             )
             ScanTaskResult(
                 success = true,
@@ -523,7 +566,7 @@ class CompilationWorker(
         lastPublishedPercent = safePercent
         AppLog.i(applicationContext, "CompilationWorker", "[$phase] $message ($safePercent%) fallback=$fallbackUsed")
         CompilationJobStore(applicationContext).updateState(
-            id.toString(),
+            currentWorkId,
             pipelineState,
             phase,
             message,
@@ -540,6 +583,7 @@ class CompilationWorker(
         pipelineState: CompilationPipelineState = pipelineStateForProgressPhase(phase)
     ) {
         val data = workDataOf(
+            BatchQueue.KEY_ACTIVE_ITEM to activeBatchItem?.id?.toString().orEmpty(),
             KEY_PROGRESS_PHASE to phase,
             KEY_PROGRESS_MESSAGE to message,
             KEY_PROGRESS_PERCENT to percent,
@@ -563,7 +607,9 @@ class CompilationWorker(
         lastNotificationTime = now
         val safePercent = maxOf(lastPublishedPercent, percent)
         val notification = compileNotification(phase, message, safePercent)
-        setForegroundAsync(createForegroundInfo(notification))
+        // Already promoted: update the existing notification without requesting another service start.
+        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(COMPILATION_NOTIFICATION_ID, notification)
     }
 
     private fun progressPhaseForState(state: CompilationPipelineState, scanMode: ScanMode): String = when (state) {
@@ -595,13 +641,13 @@ class CompilationWorker(
         val cancelIntent = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
         return NotificationCompat.Builder(applicationContext, COMPILATION_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Compilation: $phase")
-            .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentTitle(if (activeBatchItem != null) "Video ${activeBatchIndex + 1} of $activeBatchTotal: $phase" else "Compilation: $phase")
+            .setContentText(activeBatchItem?.let { "${it.name} · $message" } ?: message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(activeBatchItem?.let { "${it.name} · $message" } ?: message))
             .setContentIntent(intent)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .setProgress(100, percent.coerceIn(0, 100), false)
+            .setProgress(100, if (activeBatchItem != null && activeBatchTotal > 0) (activeBatchIndex * 100 + percent.coerceIn(0,100)) / activeBatchTotal else percent.coerceIn(0, 100), false)
             .addAction(android.R.drawable.ic_delete, "Cancel", cancelIntent)
             .build()
     }

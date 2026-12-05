@@ -770,11 +770,13 @@ class MainActivity : AppCompatActivity() {
                 batchInfo = workManager.getWorkInfosForUniqueWorkLiveData(plan.workName).also { live ->
                     live.observe(this@MainActivity) { infos ->
                         val byId = infos.associateBy { it.id }
+                        val batchWorker = byId[plan.workerId]
                         val states = plan.items.map { item ->
                             if (infos.isEmpty() && batchQueue.result(item.id) == null) {
                                 batchQueue.finish(item.id,BatchResult(BatchOutcome.FAILED,"Android no longer has this job"))
                             }
-                            batchQueue.progress(item,byId[item.id])
+                            if (plan.continuous) batchQueue.continuousProgress(item,batchWorker)
+                            else batchQueue.progress(item,byId[item.id])
                         }
                         val pending = states.indexOfFirst { it.result == null }
                         if (pending == -1) {
@@ -790,7 +792,7 @@ class MainActivity : AppCompatActivity() {
                             setUiBusy(false)
                         } else {
                             val item = plan.items[pending]
-                            val info = byId[item.id]
+                            val info = if (plan.continuous) batchWorker?.takeIf { it.progress.getString(BatchQueue.KEY_ACTIVE_ITEM) == item.id.toString() } else byId[item.id]
                             val phase = info?.progress?.getString(CompilationWorker.KEY_PROGRESS_PHASE) ?: "Queued"
                             val label = "Video ${pending + 1} of ${states.size} · $phase"
                             emitCompilationProgress("$label · ${item.name}", batchPercent(states), label)
@@ -830,7 +832,7 @@ class MainActivity : AppCompatActivity() {
             }
             "$status · ${item.name}"
         }
-        AlertDialog.Builder(this).setTitle("Batch results").setItems(labels.toTypedArray()) { _, index ->
+        val dialog = AlertDialog.Builder(this).setTitle("Batch results").setItems(labels.toTypedArray()) { _, index ->
             val item = plan.items[index]
             val result = batchQueue.result(item.id)
             val file = File(item.path)
@@ -853,7 +855,38 @@ class MainActivity : AppCompatActivity() {
                     catch (e: Exception) { emitTransientStatus("Could not save: ${e.message}") }
                 }
             }.show()
-        }.setNegativeButton("Close",null).show()
+        }.setNegativeButton("Close",null)
+        val retryItems = plan.items.filter {
+            val outcome = batchQueue.result(it.id)?.outcome
+            outcome == BatchOutcome.FAILED || outcome == BatchOutcome.CANCELLED
+        }
+        if (retryItems.isNotEmpty() && plan.items.all { batchQueue.result(it.id) != null } && !isBusy && activeBatch == null) {
+            dialog.setNeutralButton("Retry failed (${retryItems.size})") { _, _ ->
+                retryBatch(plan,retryItems)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun retryBatch(previous: BatchPlan, items: List<BatchItem>) {
+        if (isBusy || activeBatch != null) return
+        isBusy = true
+        setUiBusy(true)
+        lifecycleScope.launch {
+            try {
+                val plan = withContext(Dispatchers.IO) {
+                    previous.copy(
+                        id = "${System.currentTimeMillis()}-${UUID.randomUUID()}",
+                        items = items.map { item -> item.copy(id = UUID.randomUUID(),
+                            path = createExpectedCompilationOutput(exportFormatFromOrdinal(previous.format)).absolutePath) },
+                        continuous = true
+                    ).also(batchQueue::remember)
+                }
+                dismissCompilationWorkObserver()
+                observeBatch(plan)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { showBatchError(e) }
+        }
     }
 
     private fun selectedCheckpointProfile(): ScanProfile {
