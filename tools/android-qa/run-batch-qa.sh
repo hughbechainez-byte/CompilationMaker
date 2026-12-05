@@ -19,13 +19,71 @@ device shell settings put system screen_off_timeout 1800000
 device shell svc power stayon true
 device shell input keyevent KEYCODE_WAKEUP
 device shell wm dismiss-keyguard
-device logcat -c
+# A boot-complete property does not guarantee the launcher or window manager
+# is ready. Restart the launcher and require actual window focus before Espresso.
+package=com.hughbechainez.compilationmaker
+launcher=com.android.launcher3
+focus() { device shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; }
+wait_for_focus() {
+    local expected=$1
+    local state
+    for ((i=0;i<45;i++)); do
+        state=$(focus)
+        if [[ "$state" != *"Application Not Responding"* &&
+              "$state" == *"mCurrentFocus="* ]]; then
+            if grep -F 'mCurrentFocus=' <<<"$state" | grep -Fq "$expected/"; then
+                return 0
+            fi
+        fi
+        sleep 1
+    done
+    focus >&2
+    return 1
+}
+prepare_focus() {
+    device shell input keyevent KEYCODE_WAKEUP
+    device shell wm dismiss-keyguard
+    device shell am force-stop "$launcher"
+    device shell input keyevent KEYCODE_HOME
+    wait_for_focus "$launcher" || return 1
+    device shell am start -W -n "$package/com.example.compilationmaker.MainActivity"
+    wait_for_focus "$package"
+}
+diagnostics() {
+    focus
+    device logcat -d -s AndroidRuntime:E ActivityTaskManager:I WM-WorkerWrapper:E | tail -100 || true
+}
 report=$(mktemp)
-device shell am instrument -w -r -e class com.example.compilationmaker.BatchScanRegressionTest \
-    com.hughbechainez.compilationmaker.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"
-device logcat -d -s BatchScanQA:I
-if ! grep -Eq 'OK \(3 tests\)' "$report"; then
-    device shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mShowingLockscreen' || true
-    device logcat -d -s AndroidRuntime:E ActivityTaskManager:I WM-WorkerWrapper:E | tail -100
-    exit 1
-fi
+for attempt in 1 2; do
+    if ! prepare_focus; then
+        diagnostics
+        if [[ "$attempt" == 1 ]]; then
+            echo "Emulator focus preflight failed; restarting launcher once"
+            continue
+        fi
+        exit 1
+    fi
+    device logcat -c
+    # The instrumentation output, not merely adb's exit code, is the test gate.
+    if device shell am instrument -w -r -e class com.example.compilationmaker.BatchScanRegressionTest \
+        "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report" &&
+        grep -Eq 'OK \(3 tests\)' "$report"; then
+        device logcat -d -s BatchScanQA:I
+        exit 0
+    fi
+    device logcat -d -s BatchScanQA:I
+    state=$(focus)
+    diagnostics
+    # Retry only the observed infrastructure failure, never an app assertion.
+    if [[ "$attempt" == 1 && "$state" == *"Application Not Responding: $launcher"* ]] &&
+        grep -q 'RootViewWithoutFocusException' "$report" &&
+        ! grep -Eq 'AssertionError|ComparisonFailure' "$report"; then
+        echo "System launcher ANR stole focus; retrying the complete suite once"
+        device shell pm clear "$package" >/dev/null
+        device shell pm grant "$package" android.permission.READ_MEDIA_VIDEO
+        device shell pm grant "$package" android.permission.POST_NOTIFICATIONS
+    else
+        exit 1
+    fi
+done
+exit 1

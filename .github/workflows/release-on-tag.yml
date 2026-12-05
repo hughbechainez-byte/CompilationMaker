@@ -54,6 +54,14 @@ jobs:
           "$signer" verify --print-certs "dist/CompilationMaker-$RELEASE_TAG.apk" | tee "$RUNNER_TEMP/cert.txt"
           grep -Fq 'certificate SHA-256 digest: 4de9e2ef90cedac53118a377c1d7ccf9462f6a1ab5ad7a54f9c9b35005e5c8d8' "$RUNNER_TEMP/cert.txt"
 
+      # Keep a verified-signature candidate available for diagnosis even if emulator QA fails.
+      # The public release remains gated on the complete regression suite.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-candidate-${{ env.RELEASE_TAG }}
+          path: dist/*.apk
+          if-no-files-found: error
+
       - name: Stage regression videos and enable hardware acceleration
         run: |
           if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y ffmpeg; fi
@@ -73,6 +81,8 @@ jobs:
           arch: x86_64
           target: default
           profile: pixel_7
+          cores: 4
+          ram-size: 4096M
           disable-animations: true
           script: bash tools/android-qa/run-batch-qa.sh app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/androidTest/release/app-release-androidTest.apk qa-fixtures
 
