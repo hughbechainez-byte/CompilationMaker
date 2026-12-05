@@ -24,6 +24,17 @@ class ForegroundInfoConstructionTest {
     }
 
     @Test
+    fun continuousBatchPromotesOnceAndRetainsWorkManagerNotificationOwnership() {
+        val worker = locateSourceRoot().resolve("CompilationWorker.kt").readText()
+        val batch = worker.substringAfter("private suspend fun compileBatch(")
+            .substringBefore("private suspend fun compileVideo(")
+        assertEquals(1, Regex("promoteToForeground\\(").findAll(batch).count())
+        assertTrue(batch.contains("alreadyForeground = true"))
+        assertTrue(worker.contains("if (!alreadyForeground) promoteToForeground("))
+        assertFalse(worker.contains("manager.notify(COMPILATION_NOTIFICATION_ID"))
+    }
+
+    @Test
     fun activityCannotReplaceTheWorkManagerForegroundNotification() {
         val activitySource = locateSourceRoot().resolve("MainActivity.kt").readText()
 

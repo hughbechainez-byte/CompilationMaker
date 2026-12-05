@@ -87,7 +87,15 @@ class CompilationWorker(
             }
             queue.finish(item.id, queue.outcome(data))
             // Notify the UI only after the per-video result has been persisted.
-            setProgressCompat("item_finished", "Video finished", 100)
+            val terminalState = when (queue.outcome(data).outcome) {
+                BatchOutcome.SAVED -> if (data.getString(CompilationJobContract.KEY_PIPELINE_STATE) ==
+                    CompilationPipelineState.PROVISIONAL_SUCCEEDED.name) CompilationPipelineState.PROVISIONAL_SUCCEEDED
+                    else CompilationPipelineState.SUCCEEDED
+                BatchOutcome.NO_MATCHES -> CompilationPipelineState.NO_RESULTS
+                BatchOutcome.FAILED -> CompilationPipelineState.FAILED
+                BatchOutcome.CANCELLED -> CompilationPipelineState.CANCELLED
+            }
+            publishProgressData("item_finished", "Video finished", 100, pipelineState = terminalState)
         }
         Result.success()
     }
@@ -607,9 +615,9 @@ class CompilationWorker(
         lastNotificationTime = now
         val safePercent = maxOf(lastPublishedPercent, percent)
         val notification = compileNotification(phase, message, safePercent)
-        // Already promoted: update the existing notification without requesting another service start.
-        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(COMPILATION_NOTIFICATION_ID, notification)
+        // WorkManager owns this notification. Updating the same foreground worker
+        // does not create a new per-video WorkRequest or release the foreground service.
+        setForegroundAsync(createForegroundInfo(notification))
     }
 
     private fun progressPhaseForState(state: CompilationPipelineState, scanMode: ScanMode): String = when (state) {
