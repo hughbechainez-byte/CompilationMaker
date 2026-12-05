@@ -794,8 +794,16 @@ class MainActivity : AppCompatActivity() {
                             val item = plan.items[pending]
                             val info = if (plan.continuous) batchWorker?.takeIf { it.progress.getString(BatchQueue.KEY_ACTIVE_ITEM) == item.id.toString() } else byId[item.id]
                             val phase = info?.progress?.getString(CompilationWorker.KEY_PROGRESS_PHASE) ?: "Queued"
-                            val label = "Video ${pending + 1} of ${states.size} · $phase"
-                            emitCompilationProgress("$label · ${item.name}", batchPercent(states), label)
+                            val live = decodeLiveBatchItems(batchWorker?.progress?.getString(BatchQueue.KEY_ACTIVE_ITEMS))
+                                .filter { row -> plan.items.any { it.id == row.id && batchQueue.result(it.id) == null } }
+                            val label = if (live.isNotEmpty()) {
+                                "${states.count { it.result != null }}/${states.size} finished · ${live.size} active"
+                            } else "Video ${pending + 1} of ${states.size} · $phase"
+                            val detail = if (live.isNotEmpty()) live.joinToString(" · ") { row ->
+                                val name = plan.items.first { it.id == row.id }.name
+                                "$name: ${row.phase} ${row.percent}%"
+                            } else item.name
+                            emitCompilationProgress("$label · $detail", batchPercent(states), label)
                         }
                     }
                 }
@@ -861,7 +869,7 @@ class MainActivity : AppCompatActivity() {
             outcome == BatchOutcome.FAILED || outcome == BatchOutcome.CANCELLED
         }
         if (retryItems.isNotEmpty() && plan.items.all { batchQueue.result(it.id) != null } && !isBusy && activeBatch == null) {
-            dialog.setNeutralButton("Retry failed (${retryItems.size})") { _, _ ->
+            dialog.setNeutralButton("Retry sequentially (${retryItems.size})") { _, _ ->
                 retryBatch(plan,retryItems)
             }
         }
@@ -879,7 +887,8 @@ class MainActivity : AppCompatActivity() {
                         id = "${System.currentTimeMillis()}-${UUID.randomUUID()}",
                         items = items.map { item -> item.copy(id = UUID.randomUUID(),
                             path = createExpectedCompilationOutput(exportFormatFromOrdinal(previous.format)).absolutePath) },
-                        continuous = true
+                        continuous = true,
+                        parallelism = 1
                     ).also(batchQueue::remember)
                 }
                 dismissCompilationWorkObserver()

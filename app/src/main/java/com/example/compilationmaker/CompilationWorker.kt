@@ -20,6 +20,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -29,15 +36,44 @@ class CompilationWorker(
     params: WorkerParameters
 ) : CoroutineWorker(context, params) {
 
-    private var activeBatchItem: BatchItem? = null
-    private var activeBatchIndex = 0
-    private var activeBatchTotal = 0
-    private val currentWorkId: String get() = activeBatchItem?.id?.toString() ?: id.toString()
-    private var lastPublishedPercent = 0
-    private var lastProgressStage = ""
-    private var lastProgressTime = 0L
-    private var lastNotificationStage = ""
-    private var lastNotificationTime = 0L
+    private class VideoProgress(val item: BatchItem? = null) {
+        var percent = 0
+        var stage = ""
+        var lastProgressTime = 0L
+        var lastNotificationStage = ""
+        var lastNotificationTime = 0L
+    }
+
+    private val singleProgress = VideoProgress()
+    private val activeProgress = linkedMapOf<UUID, VideoProgress>()
+    private var batchTotal = 0
+    private var batchFinished = 0
+    private val exportMutex = Mutex()
+    private val historyStore by lazy { SourceHistoryStore(applicationContext) }
+
+    // All snapshots and progress publication are serialized on this worker.
+    private fun liveItems() = activeProgress.values.map {
+        LiveBatchItem(requireNotNull(it.item).id,it.percent.coerceIn(0,99),it.stage.ifBlank { "starting" })
+    }
+
+    private fun batchOverallPercent() = parallelBatchPercent(batchTotal,batchFinished,liveItems())
+
+    @Synchronized
+    private fun beginItem(item: BatchItem): VideoProgress {
+        val progress = VideoProgress(item)
+        activeProgress[item.id] = progress
+        setProgressCompat(progress,"starting","Preparing compilation",0)
+        setForegroundCompat(progress,"starting","Preparing compilation",0)
+        return progress
+    }
+
+    @Synchronized
+    private fun completeItem(progress: VideoProgress) {
+        activeProgress.remove(requireNotNull(progress.item).id)
+        batchFinished++
+        publishProgressData(progress,"item_finished","Video finished",100,pipelineState = CompilationPipelineState.SUCCEEDED)
+        setForegroundCompat(progress,"item_finished","Video finished",100)
+    }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (inputData.getString(BatchQueue.KEY_BATCH_ID) == null) return@withContext compileVideo()
@@ -63,45 +99,49 @@ class CompilationWorker(
     // One WorkRequest owns the foreground service until every item is terminal.
     // Completed item results are durable, so a rescheduled batch skips them.
     private suspend fun compileBatch(queue: BatchQueue, plan: BatchPlan): Result = withContext(Dispatchers.IO) {
-        if (plan.items.all { queue.result(it.id) != null }) return@withContext Result.success()
-        activeBatchTotal = plan.items.size
+        val pending = plan.items.filter { queue.result(it.id) == null }
+        if (pending.isEmpty()) return@withContext Result.success()
+        batchTotal = plan.items.size
+        batchFinished = batchTotal - pending.size
         promoteToForeground("starting", "Preparing batch", 0)?.let { return@withContext it }
-        for ((index, item) in plan.items.withIndex()) {
-            ensureActive()
-            if (queue.result(item.id) != null) continue
-            activeBatchItem = item
-            activeBatchIndex = index
-            lastPublishedPercent = 0
-            lastProgressStage = ""
-            lastProgressTime = 0L
-            lastNotificationStage = ""
-            lastNotificationTime = 0L
-            setProgressCompat("starting", "Preparing compilation", 0)
-            setForegroundCompat("starting", "Preparing compilation", 0)
-            val result = compileVideo(queue.inputFor(plan,item), alreadyForeground = true)
-            ensureActive()
-            val data = when (result) {
-                is Result.Success -> result.outputData
-                is Result.Failure -> result.outputData
-                else -> return@withContext result
-            }
-            queue.finish(item.id, queue.outcome(data))
-            // Notify the UI only after the per-video result has been persisted.
-            val terminalState = when (queue.outcome(data).outcome) {
-                BatchOutcome.SAVED -> if (data.getString(CompilationJobContract.KEY_PIPELINE_STATE) ==
-                    CompilationPipelineState.PROVISIONAL_SUCCEEDED.name) CompilationPipelineState.PROVISIONAL_SUCCEEDED
-                    else CompilationPipelineState.SUCCEEDED
-                BatchOutcome.NO_MATCHES -> CompilationPipelineState.NO_RESULTS
-                BatchOutcome.FAILED -> CompilationPipelineState.FAILED
-                BatchOutcome.CANCELLED -> CompilationPipelineState.CANCELLED
-            }
-            publishProgressData("item_finished", "Video finished", 100, pipelineState = terminalState)
+        val cursor = AtomicInteger(0)
+        val lanes = plan.laneCount.coerceAtMost(pending.size)
+        AppLog.i(applicationContext,"CompilationWorker","[batch] starting $lanes processing lane(s), one export at a time")
+        coroutineScope {
+            List(lanes) {
+                async {
+                    while (true) {
+                        ensureActive()
+                        val index = cursor.getAndIncrement()
+                        if (index >= pending.size) break
+                        val item = pending[index]
+                        val progress = beginItem(item)
+                        val result = try {
+                            compileVideo(queue.inputFor(plan,item), alreadyForeground = true,
+                                progress = progress, refinementLimit = if (lanes > 1) 1 else null)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            recordHandledWorkerFailure(applicationContext,"CompilationWorker","Batch item failed",failure)
+                            Result.failure(workDataOf(KEY_ERROR_MESSAGE to (failure.message ?: "Compilation failed")))
+                        }
+                        val data = when (result) {
+                            is Result.Success -> result.outputData
+                            is Result.Failure -> result.outputData
+                            else -> workDataOf(KEY_ERROR_MESSAGE to "Compilation interrupted; retry this video")
+                        }
+                        queue.finish(item.id, queue.outcome(data))
+                        completeItem(progress)
+                    }
+                }
+            }.awaitAll()
         }
         Result.success()
     }
 
-    private suspend fun compileVideo(settings: Data = inputData, alreadyForeground: Boolean = false): Result = withContext(Dispatchers.IO) {
-        val workId = currentWorkId
+    private suspend fun compileVideo(settings: Data = inputData, alreadyForeground: Boolean = false,
+        progress: VideoProgress = singleProgress, refinementLimit: Int? = null): Result = withContext(Dispatchers.IO) {
+        val workId = progress.item?.id?.toString() ?: id.toString()
         val jobStore = CompilationJobStore(applicationContext)
         if (!alreadyForeground) promoteToForeground("starting", "Preparing compilation", 0)?.let {
             jobStore.updateState(workId, CompilationPipelineState.FAILED, "foreground", FOREGROUND_PROMOTION_ERROR, 0)
@@ -131,7 +171,7 @@ class CompilationWorker(
             ))
         }
 
-        setProgressCompat("starting", "Preparing compilation", 0)
+        setProgressCompat(progress, "starting", "Preparing compilation", 0)
 
         val sourceUri = runCatching { Uri.parse(sourceUriRaw) }.getOrNull()
             ?: run {
@@ -157,14 +197,16 @@ class CompilationWorker(
 
         return@withContext try {
             var scanResult = runScanWithMode(
+                workId = workId,
+                refinementLimit = refinementLimit,
                 sourceUri = sourceUri,
                 scanWindow = scanWindow,
                 scanIntervalMs = checkpointIntervalMs,
                 scannerProfileId = scannerProfileId
             ) { state, message, percent ->
                 val phase = progressPhaseForState(state, scanMode)
-                setProgressCompat(phase, message, percent, pipelineState = state)
-                setForegroundCompat(phase, message, percent, pipelineState = state)
+                setProgressCompat(progress, phase, message, percent, pipelineState = state)
+                setForegroundCompat(progress, phase, message, percent, pipelineState = state)
                 if (!isActive) {
                     throw CancellationException("Job cancelled")
                 }
@@ -173,17 +215,19 @@ class CompilationWorker(
             if (scanMode == ScanMode.Experimental && !scanResult.success) {
                 fallbackUsed = true
                 failureReason = scanResult.failureReason
-                setProgressCompat("fallback", "Experimental mode failed, falling back to stable checkpoint", 50, true)
-                setForegroundCompat("fallback", "Experimental mode failed, falling back to stable checkpoint", 50, true)
+                setProgressCompat(progress, "fallback", "Experimental mode failed, falling back to stable checkpoint", 50, true)
+                setForegroundCompat(progress, "fallback", "Experimental mode failed, falling back to stable checkpoint", 50, true)
                 scanResult = runScanWithMode(
+                workId = workId,
+                refinementLimit = refinementLimit,
                     sourceUri = sourceUri,
                     scanWindow = scanWindow,
                     scanIntervalMs = 30_000L,
                     scannerProfileId = "FAST"
                 ) { state, message, percent ->
                     val phase = progressPhaseForState(state, ScanMode.StableCheckpoint)
-                    setProgressCompat(phase, message, percent, pipelineState = state)
-                    setForegroundCompat(phase, message, percent, pipelineState = state)
+                    setProgressCompat(progress, phase, message, percent, pipelineState = state)
+                    setForegroundCompat(progress, phase, message, percent, pipelineState = state)
                     if (!isActive) throw CancellationException("Job cancelled")
                 }
             }
@@ -267,8 +311,8 @@ class CompilationWorker(
                     )
                 }
                 val terminalPhase = if (terminalState == CompilationPipelineState.NO_RESULTS) "no_results" else "failed"
-                setProgressCompat(terminalPhase, message, 100, fallbackUsed)
-                setForegroundCompat(terminalPhase, message, 100, fallbackUsed)
+                setProgressCompat(progress, terminalPhase, message, 100, fallbackUsed)
+                setForegroundCompat(progress, terminalPhase, message, 100, fallbackUsed)
                 AppLog.i(applicationContext, "CompilationWorker", "[worker] returning ${decision.kind.name.lowercase()}: $message thread=${Thread.currentThread().name}")
                 return@withContext Result.failure(
                     workDataOf(
@@ -283,9 +327,11 @@ class CompilationWorker(
                 )
             }
 
-            setProgressCompat("export", "Assembling compilation", 55, fallbackUsed)
-            setForegroundCompat("export", "Assembling compilation", 55, fallbackUsed)
-            val renderedOutput = engine.renderCompilation(
+            setProgressCompat(progress, "export", "Assembling compilation", 55, fallbackUsed)
+            setForegroundCompat(progress, "export", "Assembling compilation", 55, fallbackUsed)
+            // Export serially: concurrent scanning is allowed, but only one Media3 encoder is active.
+            val renderedOutput = exportMutex.withLock {
+                engine.renderCompilation(
                 sourceUri = sourceUri,
                 segments = windows,
                 quality = quality,
@@ -294,14 +340,15 @@ class CompilationWorker(
                 outputFile = expectedOutputFile
             ) { message, percent ->
                 val exportPercent = percent.coerceIn(55, 95)
-                setProgressCompat("export", message, exportPercent, fallbackUsed)
-                setForegroundCompat("export", message, exportPercent, fallbackUsed)
+                setProgressCompat(progress, "export", message, exportPercent, fallbackUsed)
+                setForegroundCompat(progress, "export", message, exportPercent, fallbackUsed)
                 if (!isActive) throw CancellationException("Job cancelled")
+            }
             }
             outputForCleanup = renderedOutput.file
 
-            setProgressCompat("verify", "Verifying compilation output", 96, fallbackUsed)
-            setForegroundCompat("verify", "Verifying compilation output", 96, fallbackUsed)
+            setProgressCompat(progress, "verify", "Verifying compilation output", 96, fallbackUsed)
+            setForegroundCompat(progress, "verify", "Verifying compilation output", 96, fallbackUsed)
             val verifiedOutput = engine.verifyCompilationOutput(renderedOutput.file)
             AppLog.i(applicationContext,"CompilationWorker",
                 "[verify] output=${verifiedOutput.uri} bytes=${verifiedOutput.sizeBytes} durationMs=${verifiedOutput.durationMs}")
@@ -373,11 +420,11 @@ class CompilationWorker(
                     errorMessage = ""
                 )
             }
-            setProgressCompat(terminalPhase, completionMessage, 100, fallbackUsed, terminalState)
-            setForegroundCompat(terminalPhase, completionMessage, 100, fallbackUsed, terminalState)
+            setProgressCompat(progress, terminalPhase, completionMessage, 100, fallbackUsed, terminalState)
+            setForegroundCompat(progress, terminalPhase, completionMessage, 100, fallbackUsed, terminalState)
             // Record successful source→export pair for batch cleanup. Deletion is prompted in UI.
             runCatching {
-                val history = SourceHistoryStore(applicationContext)
+                val history = historyStore
                 val displayName = history.resolveDisplayName(sourceUriRaw)
                 history.recordSuccess(
                     sourceUri = sourceUriRaw,
@@ -447,6 +494,8 @@ class CompilationWorker(
     }
 
     private suspend fun runScanWithMode(
+        workId: String,
+        refinementLimit: Int?,
         sourceUri: Uri,
         scanWindow: ScanWindow,
         scanIntervalMs: Long,
@@ -454,13 +503,13 @@ class CompilationWorker(
         progress: (CompilationPipelineState, String, Int) -> Unit
     ): ScanTaskResult = withContext(Dispatchers.IO) {
         return@withContext try {
-            val result = CanonicalScannerBridge(applicationContext).scan(
+            val result = CanonicalScannerBridge(applicationContext,refinementLimit).scan(
                 sourceUri = sourceUri,
                 scanWindow = scanWindow,
                 requestedIntervalMs = scanIntervalMs,
                 requestedProfileId = scannerProfileId,
                 progress = progress,
-                coreActivity = { event -> CoreActivityTelemetry.emit(currentWorkId, event) }
+                coreActivity = { event -> CoreActivityTelemetry.emit(workId, event) }
             )
             ScanTaskResult(
                 success = true,
@@ -559,6 +608,7 @@ class CompilationWorker(
 
     @Synchronized
     private fun setProgressCompat(
+        progress: VideoProgress,
         phase: String,
         message: String,
         percent: Int,
@@ -566,32 +616,39 @@ class CompilationWorker(
         pipelineState: CompilationPipelineState = pipelineStateForProgressPhase(phase)
     ) {
         if (percent < 0 || percent > 100) return
-        val safePercent = maxOf(lastPublishedPercent,percent)
+        val safePercent = maxOf(progress.percent,percent)
         val now = android.os.SystemClock.elapsedRealtime()
-        if (phase == lastProgressStage && safePercent < 100 && now-lastProgressTime < 250L) return
-        lastProgressStage = phase
-        lastProgressTime = now
-        lastPublishedPercent = safePercent
-        AppLog.i(applicationContext, "CompilationWorker", "[$phase] $message ($safePercent%) fallback=$fallbackUsed")
+        if (phase == progress.stage && safePercent < 100 && now-progress.lastProgressTime < 250L) return
+        progress.stage = phase
+        progress.lastProgressTime = now
+        progress.percent = safePercent
+        AppLog.i(applicationContext, "CompilationWorker", "[${progress.item?.name ?: "single"}][$phase] $message ($safePercent%) fallback=$fallbackUsed")
         CompilationJobStore(applicationContext).updateState(
-            currentWorkId,
+            progress.item?.id?.toString() ?: id.toString(),
             pipelineState,
             phase,
             message,
             safePercent
         )
-        publishProgressData(phase, message, safePercent, fallbackUsed, pipelineState)
+        publishProgressData(progress, phase, message, safePercent, fallbackUsed, pipelineState)
     }
 
     private fun publishProgressData(
+        progress: VideoProgress,
         phase: String,
         message: String,
         percent: Int,
         fallbackUsed: Boolean = false,
         pipelineState: CompilationPipelineState = pipelineStateForProgressPhase(phase)
     ) {
-        val data = workDataOf(
-            BatchQueue.KEY_ACTIVE_ITEM to activeBatchItem?.id?.toString().orEmpty(),
+        val data = if (batchTotal > 0) workDataOf(
+            BatchQueue.KEY_ACTIVE_ITEMS to encodeLiveBatchItems(liveItems()),
+            KEY_PROGRESS_PHASE to phase,
+            KEY_PROGRESS_MESSAGE to message.take(512),
+            KEY_PROGRESS_PERCENT to batchOverallPercent(),
+            KEY_FALLBACK_USED to fallbackUsed,
+            CompilationJobContract.KEY_PIPELINE_STATE to pipelineState.name
+        ) else workDataOf(
             KEY_PROGRESS_PHASE to phase,
             KEY_PROGRESS_MESSAGE to message,
             KEY_PROGRESS_PERCENT to percent,
@@ -603,6 +660,7 @@ class CompilationWorker(
 
     @Synchronized
     private fun setForegroundCompat(
+        progress: VideoProgress,
         phase: String,
         message: String,
         percent: Int,
@@ -610,13 +668,12 @@ class CompilationWorker(
         pipelineState: CompilationPipelineState = pipelineStateForProgressPhase(phase)
     ) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (phase == lastNotificationStage && percent < 100 && now-lastNotificationTime < 1000L) return
-        lastNotificationStage = phase
-        lastNotificationTime = now
-        val safePercent = maxOf(lastPublishedPercent, percent)
+        if (phase == progress.lastNotificationStage && percent < 100 && now-progress.lastNotificationTime < 1000L) return
+        progress.lastNotificationStage = phase
+        progress.lastNotificationTime = now
+        val safePercent = maxOf(progress.percent, percent)
         val notification = compileNotification(phase, message, safePercent)
-        // WorkManager owns this notification. Updating the same foreground worker
-        // does not create a new per-video WorkRequest or release the foreground service.
+        // The whole batch stays in a single WorkManager foreground service.
         setForegroundAsync(createForegroundInfo(notification))
     }
 
@@ -649,13 +706,13 @@ class CompilationWorker(
         val cancelIntent = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
         return NotificationCompat.Builder(applicationContext, COMPILATION_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle(if (activeBatchItem != null) "Video ${activeBatchIndex + 1} of $activeBatchTotal: $phase" else "Compilation: $phase")
-            .setContentText(activeBatchItem?.let { "${it.name} · $message" } ?: message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(activeBatchItem?.let { "${it.name} · $message" } ?: message))
+            .setContentTitle(if (batchTotal > 0) "$batchFinished of $batchTotal finished · ${activeProgress.size} active" else "Compilation: $phase")
+            .setContentText(if (batchTotal > 0) activeProgress.values.joinToString(" · ") { "${it.item?.name?.take(60)}: ${it.stage} ${it.percent}%" }.ifBlank { message } else message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(if (batchTotal > 0) activeProgress.values.joinToString("\n") { "${it.item?.name?.take(60)}: ${it.stage} ${it.percent}%" }.ifBlank { message } else message))
             .setContentIntent(intent)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .setProgress(100, if (activeBatchItem != null && activeBatchTotal > 0) (activeBatchIndex * 100 + percent.coerceIn(0,100)) / activeBatchTotal else percent.coerceIn(0, 100), false)
+            .setProgress(100, if (batchTotal > 0) batchOverallPercent() else percent.coerceIn(0, 100), false)
             .addAction(android.R.drawable.ic_delete, "Cancel", cancelIntent)
             .build()
     }

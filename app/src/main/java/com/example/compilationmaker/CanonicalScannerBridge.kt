@@ -53,7 +53,7 @@ internal data class CanonicalScanProgress(
  * The sole production adapter for the imported v0.6.1 PTS-aware scanner.
  * The scanner owns rotation normalization, so the ROI supplied here is display-upright.
  */
-internal class CanonicalScannerBridge(private val context: Context) {
+internal class CanonicalScannerBridge(private val context: Context, private val refinementLimit: Int? = null) {
     suspend fun scan(
         sourceUri: Uri,
         scanWindow: ScanWindow,
@@ -72,6 +72,7 @@ internal class CanonicalScannerBridge(private val context: Context) {
         }
         val effectiveParallelism = canonicalAdaptiveRefinementParallelism(context)
             .coerceAtMost(if (profile == DetectorScanProfile.FAST) 2 else 3)
+            .coerceAtMost(refinementLimit ?: Int.MAX_VALUE).coerceAtLeast(1)
         val result = CornerNumberTransitionDetector(context).detectWithCoreActivity(
             request = TransitionDetectionRequest(
                 sourceUri = sourceUri,
@@ -196,8 +197,8 @@ private fun persistCanonicalReport(
     plan: CanonicalScanBridgeResult
 ): String {
     val reportDir = File(context.filesDir, "scan_reports")
-    check(reportDir.exists() || reportDir.mkdirs()) { "Could not create scan report directory" }
-    val output = File(reportDir, "scan-${System.currentTimeMillis()}.json")
+    check(reportDir.isDirectory || reportDir.mkdirs() || reportDir.isDirectory) { "Could not create scan report directory" }
+    val output = File(reportDir, "scan-${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}.json")
     val temporary = File(reportDir, ".${output.name}.tmp")
     if (temporary.exists()) temporary.delete()
     temporary.writeText(canonicalReportJson(result, plan, System.currentTimeMillis()).toString(2))

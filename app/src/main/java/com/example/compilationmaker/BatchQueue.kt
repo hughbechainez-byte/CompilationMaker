@@ -17,12 +17,13 @@ import java.util.UUID
 internal data class BatchItem(val id: UUID, val uri: String, val name: String, val path: String)
 
 internal data class BatchPlan(val id: String, val items: List<BatchItem>, val area: String, val profile: String,
-                              val quality: Int, val format: Int, val style: Int, val continuous: Boolean = true) {
+                              val quality: Int, val format: Int, val style: Int, val continuous: Boolean = true, val parallelism: Int = 2) {
+    val laneCount get() = parallelism.coerceIn(1, 2).coerceAtMost(items.size.coerceAtLeast(1))
     val workName get() = "compilation_batch_$id"
     val workerId: UUID get() = UUID.nameUUIDFromBytes(workName.toByteArray(Charsets.UTF_8))
 
     fun json() = JSONObject().put("id", id).put("area", area).put("profile", profile)
-        .put("quality",quality).put("format",format).put("style",style).put("continuous",continuous).put("items", JSONArray().apply {
+        .put("quality",quality).put("format",format).put("style",style).put("continuous",continuous).put("parallelism",parallelism).put("items", JSONArray().apply {
             items.forEach { put(JSONObject().put("id",it.id.toString()).put("uri",it.uri).put("name",it.name).put("path",it.path)) }
         }).toString()
 
@@ -35,7 +36,7 @@ internal data class BatchPlan(val id: String, val items: List<BatchItem>, val ar
                 BatchItem(UUID.fromString(row.getString("id")),row.getString("uri"),row.getString("name"),row.getString("path"))
             }
             return BatchPlan(j.getString("id"),items,j.getString("area"),j.getString("profile"),
-                j.getInt("quality"),j.getInt("format"),j.getInt("style"),j.optBoolean("continuous",false))
+                j.getInt("quality"),j.getInt("format"),j.getInt("style"),j.optBoolean("continuous",false),j.optInt("parallelism",1).coerceIn(1,2))
         }
     }
 }
@@ -43,6 +44,19 @@ internal data class BatchPlan(val id: String, val items: List<BatchItem>, val ar
 internal enum class BatchOutcome { SAVED, NO_MATCHES, FAILED, CANCELLED }
 internal data class BatchResult(val outcome: BatchOutcome, val detail: String)
 internal data class ItemProgress(val percent: Int, val result: BatchResult? = null)
+internal data class LiveBatchItem(val id: UUID, val percent: Int, val phase: String)
+internal fun encodeLiveBatchItems(items: List<LiveBatchItem>): String = JSONArray().apply {
+    items.forEach { put(JSONObject().put("id",it.id.toString()).put("percent",it.percent.coerceIn(0,99)).put("phase",it.phase)) }
+}.toString()
+internal fun decodeLiveBatchItems(raw: String?): List<LiveBatchItem> = runCatching {
+    val rows = JSONArray(raw ?: "[]")
+    (0 until rows.length()).map { index ->
+        val row = rows.getJSONObject(index)
+        LiveBatchItem(UUID.fromString(row.getString("id")),row.getInt("percent").coerceIn(0,99),row.getString("phase"))
+    }
+}.getOrDefault(emptyList())
+internal fun parallelBatchPercent(total: Int, finished: Int, active: List<LiveBatchItem>): Int =
+    if (total <= 0) 0 else ((finished.toLong() * 100 + active.sumOf { it.percent.coerceIn(0,99).toLong() }) / total).toInt().coerceIn(0,100)
 internal fun batchPercent(items: List<ItemProgress>): Int {
     if (items.isEmpty()) return 0
     return (items.sumOf { if (it.result != null) 100L else it.percent.coerceIn(0,99).toLong() } / items.size).toInt()
@@ -126,8 +140,10 @@ internal class BatchQueue(context: Context) {
             finish(item.id,terminal)
             return ItemProgress(100,terminal)
         }
-        val percent = if (info?.progress?.getString(KEY_ACTIVE_ITEM) == item.id.toString())
-            info.progress.getInt(CompilationWorker.KEY_PROGRESS_PERCENT,0) else 0
+        val live = info?.progress?.getString(KEY_ACTIVE_ITEMS)
+        val percent = if (live != null) decodeLiveBatchItems(live).firstOrNull { it.id == item.id }?.percent ?: 0
+            else if (info?.progress?.getString(KEY_ACTIVE_ITEM) == item.id.toString())
+                info.progress.getInt(CompilationWorker.KEY_PROGRESS_PERCENT,0) else 0
         return ItemProgress(percent)
     }
 
@@ -165,5 +181,6 @@ internal class BatchQueue(context: Context) {
         const val KEY_BATCH_ID = "compilationBatchId"
         const val KEY_CONTINUOUS_BATCH = "continuousBatch"
         const val KEY_ACTIVE_ITEM = "activeBatchItem"
+        const val KEY_ACTIVE_ITEMS = "activeBatchItems"
     }
 }
