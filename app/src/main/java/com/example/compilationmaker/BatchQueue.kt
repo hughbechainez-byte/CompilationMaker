@@ -17,11 +17,12 @@ import java.util.UUID
 internal data class BatchItem(val id: UUID, val uri: String, val name: String, val path: String)
 
 internal data class BatchPlan(val id: String, val items: List<BatchItem>, val area: String, val profile: String,
-                              val quality: Int, val format: Int, val style: Int) {
+                              val quality: Int, val format: Int, val style: Int, val continuous: Boolean = true) {
     val workName get() = "compilation_batch_$id"
+    val workerId: UUID get() = UUID.nameUUIDFromBytes(workName.toByteArray(Charsets.UTF_8))
 
     fun json() = JSONObject().put("id", id).put("area", area).put("profile", profile)
-        .put("quality",quality).put("format",format).put("style",style).put("items", JSONArray().apply {
+        .put("quality",quality).put("format",format).put("style",style).put("continuous",continuous).put("items", JSONArray().apply {
             items.forEach { put(JSONObject().put("id",it.id.toString()).put("uri",it.uri).put("name",it.name).put("path",it.path)) }
         }).toString()
 
@@ -34,7 +35,7 @@ internal data class BatchPlan(val id: String, val items: List<BatchItem>, val ar
                 BatchItem(UUID.fromString(row.getString("id")),row.getString("uri"),row.getString("name"),row.getString("path"))
             }
             return BatchPlan(j.getString("id"),items,j.getString("area"),j.getString("profile"),
-                j.getInt("quality"),j.getInt("format"),j.getInt("style"))
+                j.getInt("quality"),j.getInt("format"),j.getInt("style"),j.optBoolean("continuous",false))
         }
     }
 }
@@ -61,7 +62,7 @@ internal class BatchQueue(context: Context) {
     fun leaveResults() { prefs.edit().remove("focused").apply() }
     fun history(): List<BatchPlan> = prefs.all.keys.filter { it.startsWith("plan:") }.sortedDescending()
         .mapNotNull { plan(it.removePrefix("plan:")) }
-    private fun plan(id: String) = prefs.getString("plan:$id",null)?.let(BatchPlan::parse)
+    fun plan(id: String) = prefs.getString("plan:$id",null)?.let(BatchPlan::parse)
 
     fun remember(plan: BatchPlan) {
         check(prefs.edit().putString("plan:${plan.id}",plan.json()).putString("focused",plan.id).commit()) {
@@ -72,6 +73,15 @@ internal class BatchQueue(context: Context) {
     // The plan and request IDs are durable before enqueue. Replaying a pending submission is idempotent.
     fun ensureEnqueued(plan: BatchPlan) {
         if (prefs.getBoolean("submitted:${plan.id}",false)) return
+        if (plan.continuous) {
+            require(plan.items.isNotEmpty())
+            val request = OneTimeWorkRequestBuilder<CompilationWorker>().setId(plan.workerId)
+                .setInputData(workDataOf(KEY_BATCH_ID to plan.id, KEY_CONTINUOUS_BATCH to true)).build()
+            manager.enqueueUniqueWork(plan.workName, ExistingWorkPolicy.KEEP, request).result.get()
+            check(prefs.edit().putBoolean("submitted:${plan.id}",true).commit())
+            return
+        }
+        // Previously submitted plans keep their original worker IDs.
         val requests = plan.items.map { item ->
             OneTimeWorkRequestBuilder<CompilationWorker>().setId(item.id).setInputData(workDataOf(
                 KEY_BATCH_ID to plan.id,
@@ -89,6 +99,36 @@ internal class BatchQueue(context: Context) {
         requests.drop(1).forEach { chain = chain.then(it) }
         chain.enqueue().result.get()
         check(prefs.edit().putBoolean("submitted:${plan.id}",true).commit())
+    }
+
+    fun inputFor(plan: BatchPlan, item: BatchItem): Data = workDataOf(
+        KEY_BATCH_ID to plan.id,
+        CompilationWorker.KEY_SOURCE_URI to item.uri,
+        CompilationWorker.KEY_SCAN_WINDOW to plan.area,
+        CompilationWorker.KEY_CHECKPOINT_INTERVAL_MS to 30_000L,
+        CompilationWorker.KEY_SCANNER_PROFILE_ID to plan.profile,
+        CompilationWorker.KEY_QUALITY_ORDINAL to plan.quality,
+        CompilationWorker.KEY_FORMAT_ORDINAL to plan.format,
+        CompilationWorker.KEY_TRANSITION_STYLE_ORDINAL to plan.style,
+        CompilationJobContract.KEY_EXPECTED_OUTPUT_PATH to item.path
+    )
+
+    fun continuousProgress(item: BatchItem, info: WorkInfo?): ItemProgress {
+        result(item.id)?.let { return ItemProgress(100,it) }
+        val terminal = when (info?.state) {
+            WorkInfo.State.CANCELLED -> BatchResult(BatchOutcome.CANCELLED,"Batch cancelled")
+            WorkInfo.State.FAILED -> BatchResult(BatchOutcome.FAILED,
+                info.outputData.getString(CompilationWorker.KEY_ERROR_MESSAGE) ?: "Batch interrupted; retry this video")
+            WorkInfo.State.SUCCEEDED -> BatchResult(BatchOutcome.FAILED,"Missing video result; retry this video")
+            else -> null
+        }
+        if (terminal != null) {
+            finish(item.id,terminal)
+            return ItemProgress(100,terminal)
+        }
+        val percent = if (info?.progress?.getString(KEY_ACTIVE_ITEM) == item.id.toString())
+            info.progress.getInt(CompilationWorker.KEY_PROGRESS_PERCENT,0) else 0
+        return ItemProgress(percent)
     }
 
     fun result(id: UUID): BatchResult? = prefs.getString("result:$id",null)?.let {
@@ -123,5 +163,7 @@ internal class BatchQueue(context: Context) {
 
     companion object {
         const val KEY_BATCH_ID = "compilationBatchId"
+        const val KEY_CONTINUOUS_BATCH = "continuousBatch"
+        const val KEY_ACTIVE_ITEM = "activeBatchItem"
     }
 }
