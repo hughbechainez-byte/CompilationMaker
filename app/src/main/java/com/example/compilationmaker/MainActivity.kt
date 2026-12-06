@@ -81,10 +81,14 @@ class MainActivity : AppCompatActivity() {
     private var selectedBatchUris: List<Uri> = emptyList()
     private val batchQueue by lazy { BatchQueue(this) }
     private val completionAutomation by lazy { CompletionAutomation(this) }
+    private val completionUiPrefs by lazy { getSharedPreferences("completion_ui",MODE_PRIVATE) }
+    private var syncingCompletionControls = false
+    private var completionOptionsExpanded = true
     private var pendingDeletionIds: List<String> = emptyList()
     private val completionDeletionLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         completionAutomation.resolvePending(pendingDeletionIds,result.resultCode == Activity.RESULT_OK)
         pendingDeletionIds = emptyList()
+        if (::binding.isInitialized) refreshCompletionControls()
         emitTransientStatus(if (result.resultCode == Activity.RESULT_OK) "Original deletion approved" else "Originals kept")
     }
     private var batchInfo: LiveData<List<WorkInfo>>? = null
@@ -172,26 +176,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun toggleAutoSave() {
-        val current = completionAutomation.options()
-        val next = current.withSave(!current.autoSave)
+    private fun setUpCompletionControls() {
+        completionOptionsExpanded = completionUiPrefs.getBoolean("expanded",true)
+        binding.installedVersionText.text = "v${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}"
+        binding.completionOptionsHeader.setOnClickListener {
+            setCompletionOptionsExpanded(!completionOptionsExpanded)
+        }
+        binding.autoSaveSwitch.setOnCheckedChangeListener { _, enabled ->
+            if (!syncingCompletionControls) setAutoSave(enabled)
+        }
+        binding.autoDeleteSwitch.setOnCheckedChangeListener { _, enabled ->
+            if (!syncingCompletionControls) setAutoDelete(enabled)
+        }
+        binding.approveDeletionButton.setOnClickListener { offerCompletionDeletion() }
+        refreshCompletionControls()
+    }
+
+    private fun setCompletionOptionsExpanded(expanded: Boolean) {
+        completionOptionsExpanded = expanded
+        completionUiPrefs.edit().putBoolean("expanded",expanded).apply()
+        refreshCompletionControls()
+    }
+
+    private fun refreshCompletionControls() {
+        val options = completionAutomation.options()
+        syncingCompletionControls = true
+        try {
+            binding.autoSaveSwitch.isChecked = options.autoSave
+            binding.autoDeleteSwitch.isChecked = options.autoDelete
+        } finally { syncingCompletionControls = false }
+        val saveLabel = if (options.autoSave) "Auto-save on" else "Manual save"
+        val deleteLabel = if (options.autoDelete) "Auto-delete on" else "Keep originals"
+        binding.completionOptionsHeader.text =
+            if (completionOptionsExpanded) "▾ Completion options" else "▸ $saveLabel · $deleteLabel"
+        binding.completionOptionsHeader.contentDescription =
+            if (completionOptionsExpanded) "Collapse completion options" else "Expand completion options"
+        binding.completionOptionsPanel.visibility = if (completionOptionsExpanded) View.VISIBLE else View.GONE
+        binding.completionOptionsHint.text = when {
+            options.autoDelete -> "Save to Movies first. Delete only confirmed originals after verification; Android may ask for approval."
+            options.autoSave -> "Save to Movies/CompilationMaker automatically. Keep originals."
+            else -> "Save compilations manually. Keep originals."
+        }
+        val pending = completionAutomation.pending().size
+        binding.approveDeletionButton.visibility = if (pending > 0) View.VISIBLE else View.GONE
+        binding.approveDeletionButton.text = "Approve original deletion ($pending)"
+    }
+
+    private fun setAutoSave(enabled: Boolean) {
+        val next = completionAutomation.options().withSave(enabled)
         completionAutomation.setOptions(next)
+        refreshCompletionControls()
         emitTransientStatus(if (next.autoSave) "Auto-save enabled" else "Auto-save off · originals kept")
     }
 
-    private fun toggleAutoDelete() {
+    private fun setAutoDelete(enabled: Boolean) {
         val current = completionAutomation.options()
-        if (current.autoDelete) {
+        if (!enabled) {
             completionAutomation.setOptions(current.withDelete(false))
+            refreshCompletionControls()
             emitTransientStatus("Auto-delete off · originals kept")
-        } else {
-            AlertDialog.Builder(this).setTitle("Automatically delete original videos?")
-                .setMessage("This also enables auto-save. Only a confirmed compilation with a verified public copy in Movies can trigger deletion. Android may ask for permission. Failed and provisional compilations keep their originals.")
-                .setPositiveButton("Enable") { _,_ ->
-                    completionAutomation.setOptions(current.withDelete(true))
-                    emitTransientStatus("Auto-save and auto-delete enabled")
-                }.setNegativeButton("Keep originals",null).show()
+            return
         }
+        // Keep the switch in its persisted state until explicit consent.
+        refreshCompletionControls()
+        AlertDialog.Builder(this).setTitle("Automatically delete original videos?")
+            .setMessage("This also enables auto-save. Only a confirmed compilation with a verified public copy in Movies can trigger deletion. Android may ask for permission. Failed and provisional compilations keep their originals.")
+            .setPositiveButton("Enable") { _,_ ->
+                completionAutomation.setOptions(completionAutomation.options().withDelete(true))
+                refreshCompletionControls()
+                emitTransientStatus("Auto-save and auto-delete enabled")
+            }.setNegativeButton("Keep originals",null)
+            .setOnDismissListener { refreshCompletionControls() }
+            .show()
     }
 
     private fun offerCompletionDeletion() {
@@ -224,12 +280,9 @@ class MainActivity : AppCompatActivity() {
             menu.add(0, 2, 1, "Batch results")
             menu.add(0, 3, 2, "Find compiled videos and originals")
             menu.add(0, 6, 3, "Clean up previously compiled originals")
-            val options = completionAutomation.options()
-            val completion = menu.addSubMenu(0,7,4,"Completion options")
-            completion.add(0,8,0,"Auto-save to Movies").setCheckable(true).isChecked = options.autoSave
-            completion.add(0,9,1,"Auto-delete original").setCheckable(true).isChecked = options.autoDelete
+            menu.add(0,7,4,"Completion options")
             val pending = completionAutomation.pending().size
-            if (pending > 0) completion.add(0,10,2,"Approve original deletion ($pending)")
+            if (pending > 0) menu.add(0,10,5,"Approve original deletion ($pending)")
             menu.add(0, 4, 5, "Check for updates")
             menu.add(0, 5, 4, "View log")
             setOnMenuItemClickListener {
@@ -240,8 +293,10 @@ class MainActivity : AppCompatActivity() {
                     4 -> checkForUpdates(force = true)
                     5 -> showCrashLogDialog()
                     6 -> startActivity(Intent(this@MainActivity, CleanupActivity::class.java))
-                    8 -> toggleAutoSave()
-                    9 -> toggleAutoDelete()
+                    7 -> {
+                        setCompletionOptionsExpanded(true)
+                        binding.mainPanel.post { binding.mainPanel.smoothScrollTo(0,binding.completionOptionsContainer.top) }
+                    }
                     10 -> offerCompletionDeletion()
                 }
                 true
@@ -400,6 +455,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshCompletionControls()
         checkForUpdates()
         if (!hasActiveCompilation()) offerCompletionDeletion()
     }
@@ -445,6 +501,7 @@ class MainActivity : AppCompatActivity() {
         binding.selectButton.setOnClickListener { launchVideoPicker() }
         binding.menuButton.setOnClickListener(::showMenu)
         binding.batchResultsButton.setOnClickListener { showBatchHistory() }
+        setUpCompletionControls()
 
         compilationPreview.setOnPreparedListener { mediaPlayer ->
             val duration = max(1, mediaPlayer.duration)
@@ -866,6 +923,7 @@ class MainActivity : AppCompatActivity() {
                             activeBatch = null
                             isBusy = false
                             setUiBusy(false)
+                            refreshCompletionControls()
                             offerCompletionDeletion()
                         } else {
                             val item = plan.items[pending]
@@ -1148,6 +1206,7 @@ class MainActivity : AppCompatActivity() {
             )
             AppLog.i(this@MainActivity, logTag, "Restored output URI=${completed?.outputUri} size=${verified.sizeBytes} durationMs=${verified.durationMs}")
             finalizeCompilationWork(workInfo.id, clearBusy = true)
+            refreshCompletionControls()
             if (terminalState == CompilationPipelineState.SUCCEEDED) offerCompletionDeletion()
         }
     }

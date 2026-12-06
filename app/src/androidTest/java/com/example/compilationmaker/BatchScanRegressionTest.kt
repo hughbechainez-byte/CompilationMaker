@@ -15,6 +15,12 @@ import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.scrollTo
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isChecked
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
+import org.hamcrest.CoreMatchers.not
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.espresso.intent.rule.IntentsRule
@@ -86,6 +92,47 @@ class BatchScanRegressionTest {
     }
 
     private fun video(name: String): Uri = videos.getValue(name)
+
+    @Test fun completionSwitchesAreVisibleAndPersistAcrossActivityRecreation() {
+        val settings = CompletionAutomation(ctx)
+        val original = settings.options()
+        val ui = ctx.getSharedPreferences("completion_ui",android.content.Context.MODE_PRIVATE)
+        val originalExpanded = ui.getBoolean("expanded",true)
+        settings.setOptions(CompletionOptions())
+        ui.edit().putBoolean("expanded",true).commit()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val header = onView(withId(R.id.completionOptionsHeader))
+                val save = onView(withId(R.id.autoSaveSwitch))
+                val delete = onView(withId(R.id.autoDeleteSwitch))
+                header.perform(scrollTo()).check(matches(isDisplayed()))
+                save.perform(scrollTo()).check(matches(not(isChecked())))
+                delete.perform(scrollTo()).check(matches(not(isChecked())))
+                save.perform(click()).check(matches(isChecked()))
+                assertTrue(settings.options().autoSave)
+                delete.perform(scrollTo(),click())
+                onView(withText("Keep originals")).perform(click())
+                delete.check(matches(not(isChecked())))
+                delete.perform(click())
+                onView(withText("Enable")).perform(click())
+                delete.check(matches(isChecked()))
+                assertTrue(settings.options().autoDelete)
+                scenario.recreate()
+                save.perform(scrollTo()).check(matches(isChecked()))
+                delete.perform(scrollTo()).check(matches(isChecked()))
+                save.perform(scrollTo(),click()).check(matches(not(isChecked())))
+                delete.check(matches(not(isChecked())))
+                assertFalse(settings.options().autoDelete)
+                header.perform(scrollTo(),click())
+                save.check(matches(not(isDisplayed())))
+                header.perform(click())
+                save.perform(scrollTo()).check(matches(isDisplayed()))
+            }
+        } finally {
+            settings.setOptions(original)
+            ui.edit().putBoolean("expanded",originalExpanded).commit()
+        }
+    }
 
     @Test fun compareScanTimeAndExactCuts() = runBlocking {
         val source = video("Batch_Match.mp4")
