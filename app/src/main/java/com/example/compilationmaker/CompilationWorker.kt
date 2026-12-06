@@ -191,6 +191,29 @@ class CompilationWorker(
         val scanMode = ScanMode.values().getOrNull(scanModeOrdinal) ?: ScanMode.StableCheckpoint
         val scanWindow = parseScanWindow(scanWindowRaw)
         val engine = VideoCompilationEngine(applicationContext)
+        val automation = CompletionAutomation(applicationContext)
+        val previous = automation.receipt(workId)
+        if (previous != null && previous.source == sourceUriRaw &&
+            previous.outputPath == expectedOutputPath && automation.validPublicCopy(previous)) {
+            val recovered = try { engine.verifyCompilationOutput(File(previous.outputPath)) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            if (recovered != null) {
+                val recoveredState = if (previous.confirmed) CompilationPipelineState.SUCCEEDED else CompilationPipelineState.PROVISIONAL_SUCCEEDED
+                jobStore.updateState(workId,recoveredState,"completed",automation.describe(previous),100)
+                engine.close()
+                return@withContext Result.success(workDataOf(
+                    KEY_OUTPUT_PATH to recovered.file.absolutePath,
+                    CompilationJobContract.KEY_OUTPUT_URI to recovered.uri,
+                    CompilationJobContract.KEY_OUTPUT_SIZE_BYTES to recovered.sizeBytes,
+                    CompilationJobContract.KEY_OUTPUT_DURATION_MS to recovered.durationMs,
+                    CompilationJobContract.KEY_PIPELINE_STATE to recoveredState.name,
+                    CompilationJobContract.KEY_PREVIEW_CLASSIFICATION to (if (previous.confirmed) "CONFIRMED" else "PROVISIONAL"),
+                    KEY_FORMAT_ORDINAL to format.ordinal,
+                    CompletionAutomation.KEY_COMPLETION_STATUS to automation.describe(previous)
+                ))
+            }
+        }
         var fallbackUsed = false
         var failureReason: String? = null
         var outputForCleanup: File? = expectedOutputFile
@@ -383,6 +406,7 @@ class CompilationWorker(
             }
             val terminalPhase = if (provisionalPreview) "provisional_completed" else "completed"
             val completionMessage = decision.message
+            val resultBuilder = androidx.work.Data.Builder()
             val result = workDataOf(
                 KEY_OUTPUT_PATH to verifiedOutput.file.absolutePath,
                 CompilationJobContract.KEY_OUTPUT_URI to verifiedOutput.uri,
@@ -420,9 +444,9 @@ class CompilationWorker(
                     errorMessage = ""
                 )
             }
-            setProgressCompat(progress, terminalPhase, completionMessage, 100, fallbackUsed, terminalState)
-            setForegroundCompat(progress, terminalPhase, completionMessage, 100, fallbackUsed, terminalState)
-            // Record successful source→export pair for batch cleanup. Deletion is prompted in UI.
+            // Keep verified output intact if cancellation arrives during the optional public copy.
+            outputForCleanup = null
+            // Record the source/output pair before any authorized original deletion.
             runCatching {
                 val history = historyStore
                 val displayName = history.resolveDisplayName(sourceUriRaw)
@@ -441,13 +465,24 @@ class CompilationWorker(
                 )
             }
 
+            val autoStatus = if (automation.options().autoSave) {
+                setProgressCompat(progress,"saving","Saving verified output to Movies",97,fallbackUsed,CompilationPipelineState.VERIFYING)
+                setForegroundCompat(progress,"saving","Saving verified output to Movies",97,fallbackUsed,CompilationPipelineState.VERIFYING)
+                val status = automation.finish(workId,sourceUri,verifiedOutput,format,!provisionalPreview,historyStore)
+                jobStore.update(workId) { it.copy(state=terminalState, progressPercent=100,
+                    progressMessage=status, stage="succeeded") }
+                status
+            } else "Original kept · manual saving"
+            setProgressCompat(progress,terminalPhase,autoStatus,100,fallbackUsed,terminalState)
+            setForegroundCompat(progress,terminalPhase,autoStatus,100,fallbackUsed,terminalState)
             AppLog.i(
                 applicationContext,
                 "CompilationWorker",
                 "[worker] returning success terminalKind=${decision.kind.name} confirmed=${scanResult.confirmedTransitionCount} " +
                     "provisional=${scanResult.provisionalTransitionCount} thread=${Thread.currentThread().name}"
             )
-            Result.success(result)
+            Result.success(resultBuilder.putAll(result)
+                .putString(CompletionAutomation.KEY_COMPLETION_STATUS,autoStatus).build())
         } catch (cancelled: CancellationException) {
             outputForCleanup?.takeIf { it.exists() }?.let { partial ->
                 runCatching {

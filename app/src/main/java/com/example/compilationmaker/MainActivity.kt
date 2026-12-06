@@ -41,6 +41,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -79,6 +80,13 @@ class MainActivity : AppCompatActivity() {
     private var selectedVideoUri: Uri? = null
     private var selectedBatchUris: List<Uri> = emptyList()
     private val batchQueue by lazy { BatchQueue(this) }
+    private val completionAutomation by lazy { CompletionAutomation(this) }
+    private var pendingDeletionIds: List<String> = emptyList()
+    private val completionDeletionLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        completionAutomation.resolvePending(pendingDeletionIds,result.resultCode == Activity.RESULT_OK)
+        pendingDeletionIds = emptyList()
+        emitTransientStatus(if (result.resultCode == Activity.RESULT_OK) "Original deletion approved" else "Originals kept")
+    }
     private var batchInfo: LiveData<List<WorkInfo>>? = null
     private var activeBatch: BatchPlan? = null
     private var selectionRevision = 0
@@ -124,7 +132,9 @@ class MainActivity : AppCompatActivity() {
             if (uris.isEmpty()) return@registerForActivityResult
             selectionRevision++
             uris.forEach { uri ->
-                runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                val grant = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                if (grant != 0) runCatching { contentResolver.takePersistableUriPermission(uri,grant) }
+                else runCatching { contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             }
             clearBatchFocus()
             clearPendingCompilationPreview(deleteFile = false)
@@ -148,6 +158,7 @@ class MainActivity : AppCompatActivity() {
             type = "video/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, !forArea)
             flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            if (completionAutomation.options().autoDelete) addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         })
     }
 
@@ -161,13 +172,65 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun toggleAutoSave() {
+        val current = completionAutomation.options()
+        val next = current.withSave(!current.autoSave)
+        completionAutomation.setOptions(next)
+        emitTransientStatus(if (next.autoSave) "Auto-save enabled" else "Auto-save off · originals kept")
+    }
+
+    private fun toggleAutoDelete() {
+        val current = completionAutomation.options()
+        if (current.autoDelete) {
+            completionAutomation.setOptions(current.withDelete(false))
+            emitTransientStatus("Auto-delete off · originals kept")
+        } else {
+            AlertDialog.Builder(this).setTitle("Automatically delete original videos?")
+                .setMessage("This also enables auto-save. Only a confirmed compilation with a verified public copy in Movies can trigger deletion. Android may ask for permission. Failed and provisional compilations keep their originals.")
+                .setPositiveButton("Enable") { _,_ ->
+                    completionAutomation.setOptions(current.withDelete(true))
+                    emitTransientStatus("Auto-save and auto-delete enabled")
+                }.setNegativeButton("Keep originals",null).show()
+        }
+    }
+
+    private fun offerCompletionDeletion() {
+        if (Build.VERSION.SDK_INT < 30 || pendingDeletionIds.isNotEmpty() ||
+            isFinishing || isDestroyed || (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode)) return
+        lifecycleScope.launch {
+            val candidates = withContext(Dispatchers.IO) {
+                completionAutomation.pending().filter { completionAutomation.validPublicCopy(it) }
+                    .mapNotNull { row -> completionAutomation.mediaItem(Uri.parse(row.source))?.let { row.id to it } }
+            }
+            if (candidates.isEmpty() || !completionAutomation.options().autoDelete ||
+                pendingDeletionIds.isNotEmpty() || isFinishing || isDestroyed ||
+                !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
+            // Android owns the permission dialog and performs the MediaStore deletion on approval.
+            try {
+                val request = MediaStore.createDeleteRequest(contentResolver,candidates.map { it.second }.distinct())
+                pendingDeletionIds = candidates.map { it.first }
+                completionDeletionLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+            } catch (e: Exception) {
+                pendingDeletionIds = emptyList()
+                emitTransientStatus("Android could not authorize deletion; originals kept")
+                AppLog.w(this@MainActivity,logTag,"Completion deletion request failed",e)
+            }
+        }
+    }
+
     private fun showMenu(anchor: View) {
         PopupMenu(this, anchor).apply {
             menu.add(0, 1, 0, "Change scan area").isEnabled = !hasActiveCompilation()
             menu.add(0, 2, 1, "Batch results")
             menu.add(0, 3, 2, "Find compiled videos and originals")
             menu.add(0, 6, 3, "Clean up previously compiled originals")
-            menu.add(0, 4, 4, "Check for updates")
+            val options = completionAutomation.options()
+            val completion = menu.addSubMenu(0,7,4,"Completion options")
+            completion.add(0,8,0,"Auto-save to Movies").setCheckable(true).isChecked = options.autoSave
+            completion.add(0,9,1,"Auto-delete original").setCheckable(true).isChecked = options.autoDelete
+            val pending = completionAutomation.pending().size
+            if (pending > 0) completion.add(0,10,2,"Approve original deletion ($pending)")
+            menu.add(0, 4, 5, "Check for updates")
             menu.add(0, 5, 4, "View log")
             setOnMenuItemClickListener {
                 when (it.itemId) {
@@ -177,6 +240,9 @@ class MainActivity : AppCompatActivity() {
                     4 -> checkForUpdates(force = true)
                     5 -> showCrashLogDialog()
                     6 -> startActivity(Intent(this@MainActivity, CleanupActivity::class.java))
+                    8 -> toggleAutoSave()
+                    9 -> toggleAutoDelete()
+                    10 -> offerCompletionDeletion()
                 }
                 true
             }
@@ -302,7 +368,9 @@ class MainActivity : AppCompatActivity() {
         "https://api.github.com/repos/hughbechainez-byte/CompilationMaker/releases/latest"
     private val fallbackReleasesEndpoint =
         "https://api.github.com/repos/hughbechainez-byte/CompilationMaker/releases?per_page=20"
-    private val updateCooldownMs = 12L * 60L * 60L * 1000L
+    private val updateCooldownMs = 60L * 60L * 1000L
+    private var updateCheckInFlight = false
+    private var updateDownloadInFlight = false
     private val updatePrefs by lazy { getSharedPreferences("update_prefs", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -313,6 +381,7 @@ class MainActivity : AppCompatActivity() {
         installCrashRecorder(this)
         scanArea = areaStore.load(compilationJobStore.load()?.settings?.scanWindowJson)
         editAreaAfterPick = savedInstanceState?.getBoolean("editingArea") ?: false
+        pendingDeletionIds = savedInstanceState?.getStringArrayList("completionDeletionIds").orEmpty()
         selectedBatchUris = savedInstanceState?.getStringArrayList("selection")?.map(Uri::parse).orEmpty()
         selectedVideoUri = selectedBatchUris.firstOrNull()
         setUpUi()
@@ -326,6 +395,13 @@ class MainActivity : AppCompatActivity() {
         super.onSaveInstanceState(state)
         state.putBoolean("editingArea", editAreaAfterPick)
         state.putStringArrayList("selection", ArrayList(selectedBatchUris.map(Uri::toString)))
+        state.putStringArrayList("completionDeletionIds",ArrayList(pendingDeletionIds))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkForUpdates()
+        if (!hasActiveCompilation()) offerCompletionDeletion()
     }
 
     override fun onUserLeaveHint() {
@@ -790,6 +866,7 @@ class MainActivity : AppCompatActivity() {
                             activeBatch = null
                             isBusy = false
                             setUiBusy(false)
+                            offerCompletionDeletion()
                         } else {
                             val item = plan.items[pending]
                             val info = if (plan.continuous) batchWorker?.takeIf { it.progress.getString(BatchQueue.KEY_ACTIVE_ITEM) == item.id.toString() } else byId[item.id]
@@ -838,7 +915,7 @@ class MainActivity : AppCompatActivity() {
                 BatchOutcome.CANCELLED -> "Cancelled"
                 null -> "In queue"
             }
-            "$status · ${item.name}"
+            "$status · ${item.name}${if (result?.outcome == BatchOutcome.SAVED) " · ${result.detail}" else ""}"
         }
         val dialog = AlertDialog.Builder(this).setTitle("Batch results").setItems(labels.toTypedArray()) { _, index ->
             val item = plan.items[index]
@@ -1066,31 +1143,13 @@ class MainActivity : AppCompatActivity() {
             currentPipelineState = terminalState
             showPendingCompilationPreview(verified.file, outputFormat, verified.uri)
             emitCompilationProgress(
-                "$completionMessage: ${formatBytes(verified.sizeBytes)}, ${formatDurationMs(verified.durationMs)}",
+                "$completionMessage: ${formatBytes(verified.sizeBytes)}, ${formatDurationMs(verified.durationMs)} · ${workInfo.outputData.getString(CompletionAutomation.KEY_COMPLETION_STATUS) ?: "Original kept"}",
                 100
             )
             AppLog.i(this@MainActivity, logTag, "Restored output URI=${completed?.outputUri} size=${verified.sizeBytes} durationMs=${verified.durationMs}")
             finalizeCompilationWork(workInfo.id, clearBusy = true)
-            if (terminalState == CompilationPipelineState.SUCCEEDED &&
-                !(Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode)) {
-                saved?.sourceUri?.takeIf { it.isNotBlank() }?.let { sourceUri ->
-                    showSourceDeletionPrompt(workInfo.id.toString(), Uri.parse(sourceUri))
-                }
-            }
+            if (terminalState == CompilationPipelineState.SUCCEEDED) offerCompletionDeletion()
         }
-    }
-
-    private fun showSourceDeletionPrompt(workId: String, sourceUri: Uri) {
-        AlertDialog.Builder(this)
-            .setTitle("Compilation complete")
-            .setMessage("Delete the original source video now?")
-            .setNegativeButton("Keep") { _, _ ->
-                AppLog.i(this, logTag, "source deletion declined workId=$workId uri=$sourceUri")
-            }
-            .setPositiveButton("Delete") { _, _ ->
-                deleteSourceVideo(workId, sourceUri)
-            }
-            .show()
     }
 
     private fun deleteSourceVideo(workId: String, sourceUri: Uri) {
@@ -1951,48 +2010,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkForUpdates(force: Boolean = false) {
-        if (updateNotificationChannelId.isBlank()) {
-            return
-        }
+        if (updateCheckInFlight) return
+        val now = System.currentTimeMillis()
+        if (!force && now - updatePrefs.getLong("last_update_check_ms",0L) in 0 until updateCooldownMs) return
+        updateCheckInFlight = true
         lifecycleScope.launch {
-            val now = System.currentTimeMillis()
-            val lastCheckMs = updatePrefs.getLong("last_update_check_ms", 0L)
-            if (!force && now - lastCheckMs < updateCooldownMs) {
-                return@launch
-            }
-
-            updatePrefs.edit().putLong("last_update_check_ms", now).apply()
-
-            val updates = withContext(Dispatchers.IO) { fetchAvailableUpdates() }
-            if (updates.isEmpty()) {
-                if (force) {
-                    runOnUiThread {
-                        emitUpdateStatus("No update information found. Check connection and manifest URL.")
-                    }
+            try {
+                val updates = withContext(Dispatchers.IO) { fetchAvailableUpdates() }
+                if (updates.isEmpty()) {
+                    if (force) emitUpdateStatus("Could not check GitHub releases. Try again.")
+                    return@launch
                 }
-                return@launch
-            }
-
-            if (force) {
-                showUpdateCatalogDialog(updates)
-                return@launch
-            }
-
-            val latest = updates.maxByOrNull { updateVersionCode(it.versionName) } ?: return@launch
-            val current = BuildConfig.VERSION_NAME.ifBlank { "0.0.0" }
-            if (!isRemoteVersionNewer(latest.versionName, current)) {
-                return@launch
-            }
-
-            val notifiedVersion = updatePrefs.getString("notified_version", "")
-            if (notifiedVersion == latest.versionName) {
-                return@launch
-            }
-            updatePrefs.edit().putString("notified_version", latest.versionName).apply()
-            notifyUserOfUpdate(latest)
-            runOnUiThread {
-                emitUpdateStatus("Update ${latest.versionName} available. Tap Check for updates to install.")
-            }
+                updatePrefs.edit().putLong("last_update_check_ms",now).apply()
+                val latest = updates.filter { isRemoteVersionNewer(it.versionName,BuildConfig.VERSION_NAME) }
+                    .maxByOrNull { updateVersionCode(it.versionName) }
+                if (latest == null) {
+                    if (force) emitUpdateStatus("CompilationMaker ${BuildConfig.VERSION_NAME} is up to date.")
+                    return@launch
+                }
+                if (force) {
+                    showUpdateAvailableDialog(latest)
+                } else {
+                    if (updatePrefs.getString("notified_version","") != latest.versionName) {
+                        updatePrefs.edit().putString("notified_version",latest.versionName).apply()
+                        notifyUserOfUpdate(latest)
+                    }
+                    emitUpdateStatus("Update ${latest.versionName} available. Open Check for updates to install.")
+                }
+            } finally { updateCheckInFlight = false }
         }
     }
 
@@ -2092,19 +2137,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadAndInstallUpdate(info: UpdateInfo) {
-        if (info.downloadUrl.isBlank()) {
-            emitUpdateStatus("Update APK link missing from manifest.")
+        if (hasActiveCompilation()) {
+            emitUpdateStatus("Finish the current compilation before installing an update.")
             return
         }
+        if (!isOfficialUpdateUrl(info.downloadUrl,info.versionName) ||
+            !isRemoteVersionNewer(info.versionName,BuildConfig.VERSION_NAME)) {
+            emitUpdateStatus("No valid newer signed release found.")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            showInstallPermissionDialog()
+            return
+        }
+        if (updateDownloadInFlight) return
+        updateDownloadInFlight = true
         lifecycleScope.launch {
-            emitUpdateStatus("Downloading update ${info.versionName} in the background...")
-            val apk = withContext(Dispatchers.IO) { downloadUpdateApk(info) }
-            if (apk == null) {
-                emitUpdateStatus("Update download failed.")
-                return@launch
-            }
-            emitUpdateStatus("Update downloaded. Opening Android installer.")
-            installDownloadedApk(apk)
+            try {
+                emitUpdateStatus("Downloading update ${info.versionName}...")
+                val apk = withContext(Dispatchers.IO) { downloadUpdateApk(info) }
+                if (apk == null) {
+                    emitUpdateStatus("Update download or signature verification failed.")
+                    return@launch
+                }
+                if (hasActiveCompilation()) {
+                    emitUpdateStatus("Update downloaded. Finish your batch before installing.")
+                    return@launch
+                }
+                emitUpdateStatus("Verified update downloaded. Opening Android installer.")
+                installDownloadedApk(apk)
+            } finally { updateDownloadInFlight = false }
         }
     }
 
@@ -2142,7 +2204,10 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            if (target.length() > 0L) target else null
+            if (target.length() > 0L && validateUpdateApk(target,info.versionName)) target else {
+                target.delete()
+                null
+            }
         } catch (e: Exception) {
             AppLog.w(this@MainActivity, logTag, "Update download failed", e)
             target.delete()
@@ -2215,32 +2280,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun fetchAvailableUpdates(): List<UpdateInfo> {
-        val manifestUpdates = fetchManifestUpdateList()
-        if (manifestUpdates.isNotEmpty()) {
-            return manifestUpdates
-        }
-        return try {
-            val response = fetchUrlText(fallbackReleasesEndpoint) ?: return emptyList()
+        // Releases are generated by CI even when app-update.json on master is stale.
+        val latest = runCatching {
+            fetchUrlText(fallbackReleaseEndpoint)?.let { parseReleaseToUpdateInfo(JSONObject(it)) }
+        }.getOrNull()
+        if (latest != null) return listOf(latest)
+        return runCatching {
+            val response = fetchUrlText(fallbackReleasesEndpoint) ?: return@runCatching emptyList()
             val releases = JSONArray(response)
-            (0 until releases.length()).mapNotNull { i ->
-                parseReleaseToUpdateInfo(releases.optJSONObject(i))
-            }
-        } catch (_: Exception) {
-            fetchUpdateFromFallbackRelease()
-        }
-    }
-
-    private fun fetchUpdateFromFallbackRelease(): List<UpdateInfo> {
-        return try {
-            val response = fetchUrlText(fallbackReleaseEndpoint) ?: return emptyList()
-            val json = JSONObject(response)
-            parseReleaseToUpdateInfo(json)?.let { listOf(it) } ?: emptyList()
-        } catch (_: Exception) {
-            runOnUiThread {
-                emitUpdateStatus("Update check failed. Verify manifest and/or release endpoint settings.")
-            }
-            emptyList()
-        }
+            (0 until releases.length()).mapNotNull { i -> parseReleaseToUpdateInfo(releases.optJSONObject(i)) }
+        }.getOrDefault(emptyList())
     }
 
     private fun fetchManifestUpdateList(): List<UpdateInfo> {
@@ -2288,12 +2337,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun parseReleaseToUpdateInfo(releaseJson: JSONObject?): UpdateInfo? {
-        if (releaseJson == null) return null
+        if (releaseJson == null || releaseJson.optBoolean("draft") || releaseJson.optBoolean("prerelease")) return null
         val version = releaseJson.optString("tag_name", "").ifBlank { releaseJson.optString("name", "") }
             .ifBlank { "0.0.0" }
         val releaseUrl = releaseJson.optString("html_url", "")
         val assets = releaseJson.optJSONArray("assets")
-        val download = selectReleaseApkUrl(assets)
+        val download = selectReleaseApkUrl(assets,version)
+        if (download.isBlank()) return null
         val notes = releaseJson.optString("body", "").trim()
         return UpdateInfo(version, releaseUrl, download, notes)
     }
@@ -2318,31 +2368,38 @@ class MainActivity : AppCompatActivity() {
         return top
     }
 
-    private fun selectReleaseApkUrl(assets: org.json.JSONArray?): String {
-        if (assets == null || assets.length() == 0) return ""
-
-        var fallbackApkLikeUrl = ""
-        var fallbackContentTypeUrl = ""
-
+    private fun selectReleaseApkUrl(assets: JSONArray?, version: String): String {
+        if (assets == null) return ""
+        val tag = version.trim()
+        if (!Regex("v[0-9]+[.][0-9]+[.][0-9]+").matches(tag)) return ""
+        val expectedName = "CompilationMaker-$tag.apk"
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
-            val name = asset.optString("name", "")
-            val downloadUrl = asset.optString("browser_download_url", "").ifBlank { asset.optString("url", "") }
-            if (downloadUrl.isBlank()) continue
-
-            if (name.endsWith(".apk", ignoreCase = true)) {
-                return downloadUrl
-            }
-            if (fallbackApkLikeUrl.isBlank() && name.contains("compilationmaker", ignoreCase = true)) {
-                fallbackApkLikeUrl = downloadUrl
-            }
-            if (fallbackContentTypeUrl.isBlank() && asset.optString("content_type", "").equals("application/vnd.android.package-archive", true)) {
-                fallbackContentTypeUrl = downloadUrl
-            }
+            val url = asset.optString("browser_download_url","")
+            if (asset.optString("name") == expectedName && isOfficialUpdateUrl(url,tag)) return url
         }
-
-        return fallbackApkLikeUrl.ifBlank { fallbackContentTypeUrl }
+        return ""
     }
+
+    private fun isOfficialUpdateUrl(url: String, version: String): Boolean =
+        Regex("v[0-9]+[.][0-9]+[.][0-9]+").matches(version) &&
+            url == "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/$version/CompilationMaker-$version.apk"
+
+    @Suppress("DEPRECATION")
+    private fun validateUpdateApk(file: File, version: String): Boolean = runCatching {
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val installed = packageManager.getPackageInfo(packageName,flags)
+        val archive = packageManager.getPackageArchiveInfo(file.absolutePath,flags) ?: return false
+        if (archive.packageName != packageName ||
+            archive.versionName?.trimStart('v','V') != version.trimStart('v','V')) return false
+        val installedCode = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
+        val archiveCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        if (archiveCode <= installedCode) return false
+        val installedSigners = if (Build.VERSION.SDK_INT >= 28) installed.signingInfo?.apkContentsSigners else installed.signatures
+        val archiveSigners = if (Build.VERSION.SDK_INT >= 28) archive.signingInfo?.apkContentsSigners else archive.signatures
+        val expected = installedSigners.orEmpty().map { it.toCharsString() }.toSet()
+        expected.isNotEmpty() && expected == archiveSigners.orEmpty().map { it.toCharsString() }.toSet()
+    }.getOrDefault(false)
 
     private fun isRemoteVersionNewer(remote: String, current: String): Boolean {
         val remoteNormalized = remote.trim().trimStart('v', 'V').split(".").map { it.toIntOrNull() ?: 0 }

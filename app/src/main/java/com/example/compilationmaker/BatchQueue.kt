@@ -159,7 +159,7 @@ internal class BatchQueue(context: Context) {
 
     fun outcome(data: Data): BatchResult = when {
         !data.getString(CompilationWorker.KEY_OUTPUT_PATH).isNullOrEmpty() ->
-            BatchResult(BatchOutcome.SAVED,"Ready to open or save")
+            BatchResult(BatchOutcome.SAVED,data.getString(CompletionAutomation.KEY_COMPLETION_STATUS) ?: "Ready to open or save")
         data.getBoolean(CompilationWorker.KEY_NO_TRANSITIONS_DETECTED,false) ->
             BatchResult(BatchOutcome.NO_MATCHES,"No matching transitions")
         else -> BatchResult(BatchOutcome.FAILED,data.getString(CompilationWorker.KEY_ERROR_MESSAGE) ?: "Compilation failed")
