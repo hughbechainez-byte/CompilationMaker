@@ -17,7 +17,8 @@ data class SourceHistoryEntry(
     val completedAtMs: Long,
     val sourceDeleted: Boolean = false,
     /** true when entry came from MediaStore Downloads scan, not exact history. */
-    val heuristicMatch: Boolean = false
+    val heuristicMatch: Boolean = false,
+    val confirmed: Boolean? = null
 )
 
 data class CleanupScanSummary(
@@ -40,7 +41,8 @@ class SourceHistoryStore(context: Context) {
         sourceUri: String,
         outputPath: String,
         outputUri: String,
-        displayName: String = ""
+        displayName: String = "",
+        confirmed: Boolean? = null
     ) {
         if (sourceUri.isBlank()) return
         val entries = load().toMutableList()
@@ -54,7 +56,8 @@ class SourceHistoryStore(context: Context) {
                 displayName = displayName.ifBlank { guessDisplayName(sourceUri) },
                 completedAtMs = System.currentTimeMillis(),
                 sourceDeleted = false,
-                heuristicMatch = false
+                heuristicMatch = false,
+                confirmed = confirmed
             )
         )
         while (entries.size > MAX_ENTRIES) entries.removeAt(entries.lastIndex)
@@ -83,7 +86,8 @@ class SourceHistoryStore(context: Context) {
                     displayName = o.optString("displayName", ""),
                     completedAtMs = o.optLong("completedAtMs", 0L),
                     sourceDeleted = o.optBoolean("sourceDeleted", false),
-                    heuristicMatch = o.optBoolean("heuristicMatch", false)
+                    heuristicMatch = o.optBoolean("heuristicMatch", false),
+                    confirmed = if (o.has("confirmed") && !o.isNull("confirmed")) o.getBoolean("confirmed") else null
                 ).takeIf { it.sourceUri.isNotBlank() }
             }
         }.getOrDefault(emptyList())
@@ -101,59 +105,10 @@ class SourceHistoryStore(context: Context) {
      * 3) if Movies/CompilationMaker has exports, list remaining Downloads videos as candidates
      */
     fun discoverDeletableSources(): CleanupScanSummary {
-        val history = loadDeletableSources()
-        val seen = history.map { it.sourceUri }.toMutableSet()
-        val merged = history.toMutableList()
-
-        // Last successful job source (covers runs before history was wired).
-        runCatching {
-            val last = CompilationJobStore(appContext).loadLastSuccess() ?: return@runCatching
-            val src = last.sourceUri
-            if (src.isNotBlank() && src !in seen && sourceStillExists(src)) {
-                seen += src
-                merged += SourceHistoryEntry(
-                    sourceUri = src,
-                    outputPath = last.outputPath,
-                    outputUri = last.outputUri,
-                    displayName = resolveDisplayName(src),
-                    completedAtMs = last.completedAtMs.takeIf { it > 0L } ?: last.updatedAtMs,
-                    sourceDeleted = false,
-                    heuristicMatch = false
-                )
-            }
-        }
-
-        val cmExports = queryVideosUnderRelativePath(COMPILATION_MAKER_RELATIVE_PATH)
-        val downloads = queryVideosUnderRelativePath(DOWNLOAD_RELATIVE_PATH) +
-            queryVideosUnderRelativePath(DOWNLOADS_RELATIVE_PATH)
-
-        // When CM exports exist, surface Downloads videos not already listed so the user can
-        // delete originals that predate history tracking.
-        if (cmExports.isNotEmpty()) {
-            downloads.forEach { video ->
-                val uri = video.uriString
-                if (uri in seen) return@forEach
-                // Skip files that themselves live under CompilationMaker (already exports).
-                if (video.relativePath.contains("CompilationMaker", ignoreCase = true)) return@forEach
-                seen += uri
-                merged += SourceHistoryEntry(
-                    sourceUri = uri,
-                    outputPath = "",
-                    outputUri = "",
-                    displayName = video.displayName.ifBlank { uri.takeLast(48) },
-                    completedAtMs = video.dateAddedMs,
-                    sourceDeleted = false,
-                    heuristicMatch = true
-                )
-            }
-        }
-
-        return CleanupScanSummary(
-            entries = merged,
-            compilationMakerExportCount = cmExports.size,
-            downloadsVideoCount = downloads.size,
-            historyMatchCount = history.size
-        )
+        val scan = DeviceCleanupIndex(appContext).scan()
+        return CleanupScanSummary(scan.pairs.map { pair -> SourceHistoryEntry(
+            pair.original.uri.toString(),"",pair.export.uri.toString(),pair.original.name,0L
+        ) },scan.exports.size,scan.downloads.size,scan.pairs.size)
     }
 
     fun sourceStillExists(sourceUri: String): Boolean {
@@ -253,6 +208,7 @@ class SourceHistoryStore(context: Context) {
                     put("completedAtMs", e.completedAtMs)
                     put("sourceDeleted", e.sourceDeleted)
                     put("heuristicMatch", e.heuristicMatch)
+                    put("confirmed",e.confirmed ?: JSONObject.NULL)
                 }
             )
         }

@@ -454,7 +454,8 @@ class CompilationWorker(
                     sourceUri = sourceUriRaw,
                     outputPath = verifiedOutput.file.absolutePath,
                     outputUri = verifiedOutput.uri,
-                    displayName = displayName
+                    displayName = displayName,
+                    confirmed = !provisionalPreview
                 )
             }.onFailure { err ->
                 AppLog.w(

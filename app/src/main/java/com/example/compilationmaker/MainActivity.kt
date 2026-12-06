@@ -278,8 +278,7 @@ class MainActivity : AppCompatActivity() {
         PopupMenu(this, anchor).apply {
             menu.add(0, 1, 0, "Change scan area").isEnabled = !hasActiveCompilation()
             menu.add(0, 2, 1, "Batch results")
-            menu.add(0, 3, 2, "Find compiled videos and originals")
-            menu.add(0, 6, 3, "Clean up previously compiled originals")
+            menu.add(0, 3, 2, "Scan compiled videos & storage cleanup").isEnabled = !hasActiveCompilation()
             menu.add(0,7,4,"Completion options")
             val pending = completionAutomation.pending().size
             if (pending > 0) menu.add(0,10,5,"Approve original deletion ($pending)")
@@ -289,10 +288,10 @@ class MainActivity : AppCompatActivity() {
                 when (it.itemId) {
                     1 -> editScanArea()
                     2 -> showBatchHistory()
-                    3 -> showCompiledOriginalReview()
+                    3 -> openStorageCleanup()
                     4 -> checkForUpdates(force = true)
                     5 -> showCrashLogDialog()
-                    6 -> startActivity(Intent(this@MainActivity, CleanupActivity::class.java))
+                    6 -> openStorageCleanup()
                     7 -> {
                         setCompletionOptionsExpanded(true)
                         binding.mainPanel.post { binding.mainPanel.smoothScrollTo(0,binding.completionOptionsContainer.top) }
@@ -304,83 +303,12 @@ class MainActivity : AppCompatActivity() {
         }.show()
     }
 
-    private fun showCompiledOriginalReview() {
-        lifecycleScope.launch {
-            val matches = withContext(Dispatchers.IO) { queryCompiledOriginalMatches() }
-            if (matches.isEmpty()) {
-                emitTransientStatus("No likely compiled/original video pairs were found")
-                return@launch
-            }
-            val labels = matches.map { "${it.original.displayName}  ->  ${it.compiled.displayName}" }.toTypedArray()
-            val checked = BooleanArray(matches.size) { true }
-            val content = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(24, 8, 24, 0)
-            }
-            matches.take(12).forEach { match ->
-                val row = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(-1, 150)
-                }
-                row.addView(VideoView(this@MainActivity).apply {
-                    setVideoURI(match.original.uri)
-                    layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
-                })
-                row.addView(VideoView(this@MainActivity).apply {
-                    setVideoURI(match.compiled.uri)
-                    layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
-                })
-                content.addView(TextView(this@MainActivity).apply { text = "${match.original.displayName}  |  ${match.compiled.displayName}" })
-                content.addView(row)
-            }
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Likely compiled originals (${matches.size})")
-                .setMessage("Side-by-side previews are shown below. Select the pairs whose originals you want removed.")
-                .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
-                .setView(content)
-                .setNegativeButton("Keep originals", null)
-                .setPositiveButton("Delete selected originals") { _, _ ->
-                    matches.filterIndexed { index, _ -> checked[index] }.forEach { match ->
-                        deleteSourceVideo("detected:${match.compiled.uri}", match.original.uri)
-                    }
-                }
-                .show()
+    private fun openStorageCleanup() {
+        if (hasActiveCompilation()) {
+            emitTransientStatus("Finish the current compilation before cleanup")
+            return
         }
-    }
-
-    private fun queryCompiledOriginalMatches(): List<CompiledVideoMatch> {
-        val projection = arrayOf(
-            MediaStore.Video.Media._ID,
-            MediaStore.Video.Media.DISPLAY_NAME,
-            MediaStore.Video.Media.RELATIVE_PATH,
-            MediaStore.Video.Media.SIZE,
-            MediaStore.Video.Media.DURATION
-        )
-        val videos = contentResolver.query(
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            null,
-            null,
-            "${MediaStore.Video.Media.DATE_ADDED} DESC"
-        )?.use { cursor ->
-            val id = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-            val name = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-            val path = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.RELATIVE_PATH)
-            val size = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
-            val duration = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-            val entries = ArrayList<MediaVideoEntry>()
-            while (cursor.moveToNext()) {
-                entries += MediaVideoEntry(
-                    uri = Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cursor.getLong(id).toString()),
-                    displayName = cursor.getString(name).orEmpty(),
-                    relativePath = cursor.getString(path).orEmpty(),
-                    sizeBytes = cursor.getLong(size),
-                    durationMs = cursor.getLong(duration)
-                )
-            }
-            entries
-        }.orEmpty()
-        return detectCompiledVideoMatches(videos)
+        startActivity(Intent(this,CleanupActivity::class.java))
     }
 
     private lateinit var qualitySpinner: Spinner
@@ -455,6 +383,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (pendingCompilationFile?.isFile == false) clearPendingCompilationPreview(deleteFile = false)
         refreshCompletionControls()
         checkForUpdates()
         if (!hasActiveCompilation()) offerCompletionDeletion()
@@ -1821,7 +1750,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     values.clear()
                     values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
+                    check(resolver.update(uri, values, null, null) == 1) { "Could not publish export" }
+                    runCatching { DeviceCleanupIndex(applicationContext).rememberCopy(file,uri) }.onFailure {
+                        AppLog.w(this@MainActivity,logTag,"Could not index public copy",it)
+                    }
                     return@withContext uri.toString()
                 } catch (e: Exception) {
                     runCatching { resolver.delete(uri, null, null) }

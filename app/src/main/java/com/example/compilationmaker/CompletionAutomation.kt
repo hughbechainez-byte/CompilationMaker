@@ -66,6 +66,8 @@ internal class CompletionAutomation(context: Context) {
         prefs.getString("receipt:$id",null)?.let { runCatching { CompletionReceipt.parse(it) }.getOrNull() }
     }
 
+    fun allReceipts(): List<CompletionReceipt> = synchronized(lock) { receipts() }
+
     private fun receipts(): List<CompletionReceipt> = prefs.all.entries.mapNotNull { (key,value) ->
         if (!key.startsWith("receipt:") || value !is String) null
         else runCatching { CompletionReceipt.parse(value) }.getOrNull()
