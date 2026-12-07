@@ -431,6 +431,11 @@ class MainActivity : AppCompatActivity() {
         binding.menuButton.setOnClickListener(::showMenu)
         binding.cleanupShortcut.setOnClickListener { openStorageCleanup() }
         binding.updateShortcut.setOnClickListener { checkForUpdates(force = true) }
+        binding.benchmarkButton.setOnClickListener { showBenchmarks() }
+        binding.indexedRefinementSwitch.isChecked = profilePrefs.getBoolean("indexed",false)
+        binding.indexedRefinementSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("indexed",v).apply() }
+        binding.fastExportSwitch.isChecked = profilePrefs.getBoolean("fastExport",false)
+        binding.fastExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("fastExport",v).apply() }
         binding.batchResultsButton.setOnClickListener { showBatchHistory() }
         setUpCompletionControls()
 
@@ -547,12 +552,12 @@ class MainActivity : AppCompatActivity() {
         val savedProfile = profilePrefs.getString("profile","FAST_REUSE")
         val profileIndex = checkpointProfiles.indexOfFirst { it.scannerProfileId == savedProfile }.coerceAtLeast(0)
         scanSpeedSpinner.setSelection(profileIndex, false)
-        binding.turboRiskHint.visibility = if (checkpointProfiles[profileIndex].scannerProfileId == "FAST_TURBO_45") View.VISIBLE else View.GONE
+        binding.turboRiskHint.visibility = if (checkpointProfiles[profileIndex].scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")) View.VISIBLE else View.GONE
         scanSpeedSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 profilePrefs.edit().putString("profile",checkpointProfiles[position].scannerProfileId).apply()
-                binding.turboRiskHint.visibility = if (checkpointProfiles[position].scannerProfileId == "FAST_TURBO_45") View.VISIBLE else View.GONE
+                binding.turboRiskHint.visibility = if (checkpointProfiles[position].scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")) View.VISIBLE else View.GONE
             }
         }
         transitionStyleSpinner.adapter = ArrayAdapter(
@@ -676,6 +681,8 @@ class MainActivity : AppCompatActivity() {
             .putInt(CompilationWorker.KEY_SCAN_MODE, requestedScanMode.ordinal)
             .putLong(CompilationWorker.KEY_CHECKPOINT_INTERVAL_MS, scanProfile.frameStepMs)
             .putString(CompilationWorker.KEY_SCANNER_PROFILE_ID, scanProfile.scannerProfileId)
+            .putBoolean("indexedRefinement",profilePrefs.getBoolean("indexed",false))
+            .putBoolean("fastExport",profilePrefs.getBoolean("fastExport",false))
             .putInt(CompilationWorker.KEY_EXPERIMENTAL_DOWNSCALE, 0)
             .putInt(CompilationWorker.KEY_QUALITY_ORDINAL, quality.ordinal)
             .putInt(CompilationWorker.KEY_FORMAT_ORDINAL, format.ordinal)
@@ -794,7 +801,7 @@ class MainActivity : AppCompatActivity() {
                             createExpectedCompilationOutput(format).absolutePath)
                     }
                     BatchPlan("${System.currentTimeMillis()}-${UUID.randomUUID()}", items, area, profile,
-                        quality.ordinal, format.ordinal, transitionStyle.ordinal).also(batchQueue::remember)
+                        quality.ordinal, format.ordinal, transitionStyle.ordinal, indexedRefinement=profilePrefs.getBoolean("indexed",false), fastExport=profilePrefs.getBoolean("fastExport",false)).also(batchQueue::remember)
                 }
                 dismissCompilationWorkObserver()
                 observeBatch(plan)
@@ -1967,6 +1974,33 @@ class MainActivity : AppCompatActivity() {
         binding.pipPercent.text = "0%"
     }
 
+    private var benchmarkToSave = ""
+    private val benchmarkSave = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            val content = benchmarkToSave
+            lifecycleScope.launch {
+                try {
+                    withContext(Dispatchers.IO) { contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) } ?: error("Cannot open destination") }
+                    emitTransientStatus("Benchmark saved")
+                } catch (e: Exception) { emitTransientStatus("Save failed: ${e.message}") }
+            }
+        }
+    }
+    private fun showBenchmarks() {
+        lifecycleScope.launch {
+            val message = withContext(Dispatchers.IO) {
+                File(filesDir,"benchmarks").listFiles().orEmpty().filter { it.extension == "json" }
+                    .sortedByDescending { it.lastModified() }.take(30).joinToString("\n\n") { it.readText() }
+            }.ifBlank { "No benchmark runs recorded yet." }
+            val view = TextView(this@MainActivity).apply { text=message;setTextIsSelectable(true);setPadding(24,16,24,16);textSize=12f }
+            AlertDialog.Builder(this@MainActivity).setTitle("Benchmark logs · latest 30")
+                .setView(ScrollView(this@MainActivity).apply { addView(view) })
+                .setPositiveButton("Copy") { _,_ -> (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Benchmarks",message)) }
+                .setNeutralButton("Save") { _,_ -> benchmarkToSave=message;benchmarkSave.launch("CompilationMaker-benchmarks.txt") }
+                .setNegativeButton("Close",null).show()
+        }
+    }
+
     private fun showCrashLogDialog() {
         val savedLog = readSavedLog(this)
         val message = savedLog?.text ?: "No saved log captured yet."
@@ -2465,7 +2499,9 @@ internal data class ScanProfile(
 internal fun compilationScanProfiles(): Array<ScanProfile> = arrayOf(
     ScanProfile("Fast 30s · ROI reuse", 30_000L, ScanMode.StableCheckpoint, "FAST_REUSE"),
     ScanProfile("Fast 30s", 30_000L, ScanMode.StableCheckpoint, "FAST"),
-    ScanProfile("Turbo 45s · Experimental", 45_000L, ScanMode.StableCheckpoint, "FAST_TURBO_45")
+    ScanProfile("Turbo 45s · Experimental", 45_000L, ScanMode.StableCheckpoint, "FAST_TURBO_45"),
+    ScanProfile("HyperFast 15s · Prototype",15_000L,ScanMode.StableCheckpoint,"HYPER_15"),
+    ScanProfile("HyperFast 10s · Prototype",10_000L,ScanMode.StableCheckpoint,"HYPER_10")
 )
 
 enum class ScanMode { StableCheckpoint, Experimental }

@@ -36,7 +36,9 @@ enum class ScanProfile(val label: String, val checkpointIntervalMs: Long) {
     PRECISE("Precise - 3 second skim", 3_000L),
     FAST_REUSE("Fast 30s · ROI reuse", 30_000L),
     PIXEL_10_MEDIUM_RISK_SUPERFAST_30S("Legacy superfast 30s", 30_000L),
-    FAST_TURBO_45("Turbo 45s · Experimental",45_000L)
+    FAST_TURBO_45("Turbo 45s · Experimental",45_000L),
+    HYPER_15("HyperFast 15s · Prototype",15_000L),
+    HYPER_10("HyperFast 10s · Prototype",10_000L)
 }
 
 data class SourceVideoMetadata(
@@ -122,7 +124,8 @@ data class TransitionDetectionRequest(
     val fallbackFrameWidthPx: Int = 640,
     val maxParallelRefinements: Int = 1,
     val useKeyframeCoarseSeeking: Boolean = false,
-    val retryFailedBracketsWithExact: Boolean = false
+    val retryFailedBracketsWithExact: Boolean = false,
+    val indexedRefinement: Boolean = false
 )
 
 data class TransitionDetectionResult(
@@ -175,6 +178,7 @@ interface FrameSampler : AutoCloseable {
         exactPresentationTime: Boolean = false,
         keyframeOnly: Boolean = false
     ): FrameSample?
+    fun enableIndexedRefinement() {}
     fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long>
 }
 

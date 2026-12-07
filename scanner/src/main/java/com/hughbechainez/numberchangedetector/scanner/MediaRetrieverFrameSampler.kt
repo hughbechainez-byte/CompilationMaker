@@ -74,16 +74,24 @@ class MediaRetrieverFrameSampler(
         )
     }
 
+    private var indexed = false
+    private var persistentExtractor: MediaExtractor? = null
+    override fun enableIndexedRefinement() { indexed = true }
+
     override fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long> {
         val startUs = startMs.coerceAtLeast(0L) * 1_000L
         val endUs = endMs.coerceAtLeast(startMs) * 1_000L
-        val extractor = MediaExtractor()
+        val existing = persistentExtractor
+        val extractor = existing ?: MediaExtractor()
         return try {
+            if (existing == null) {
             extractor.setDataSource(appContext, sourceUri, null)
             val track = (0 until extractor.trackCount).firstOrNull { index ->
                 extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
             } ?: return emptyList()
             extractor.selectTrack(track)
+            if (indexed) persistentExtractor = extractor
+            }
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val result = ArrayList<Long>()
             var inspected = 0
@@ -96,11 +104,13 @@ class MediaRetrieverFrameSampler(
             }
             result.distinct().also { enumeratedPresentationTimesMs.addAll(it) }
         } finally {
-            extractor.release()
+            if (persistentExtractor !== extractor) extractor.release()
         }
     }
 
     override fun close() {
+        persistentExtractor?.release()
+        persistentExtractor = null
         retriever.release()
     }
 

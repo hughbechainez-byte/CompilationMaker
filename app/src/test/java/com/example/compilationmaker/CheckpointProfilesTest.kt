@@ -11,8 +11,8 @@ class CheckpointProfilesTest {
     @Test
     fun offersBothThirtySecondProfilesAndOptInTurbo() {
         val profiles = compilationScanProfiles()
-        assertEquals(listOf("FAST_REUSE", "FAST", "FAST_TURBO_45"),profiles.map { it.scannerProfileId })
-        assertEquals(listOf(30_000L,30_000L,45_000L),profiles.map { it.frameStepMs })
+        assertEquals(listOf("FAST_REUSE", "FAST", "FAST_TURBO_45","HYPER_15","HYPER_10"),profiles.map { it.scannerProfileId })
+        assertEquals(listOf(30_000L,30_000L,45_000L,15_000L,10_000L),profiles.map { it.frameStepMs })
         assertTrue(profiles.all { it.mode == ScanMode.StableCheckpoint })
         assertEquals(com.hughbechainez.numberchangedetector.scanner.ScanProfile.FAST_TURBO_45,canonicalProfileFor(45_000L,"FAST_TURBO_45"))
     }

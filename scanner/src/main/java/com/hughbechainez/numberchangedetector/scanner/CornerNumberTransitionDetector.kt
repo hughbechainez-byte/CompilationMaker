@@ -54,7 +54,7 @@ class CornerNumberTransitionDetector(
         val ocrInferences = AtomicInteger(0)
         val reusedCrops = AtomicInteger(0)
         val coarseOverlays = CoarseOverlayCache()
-        val turbo45 = request.profile == ScanProfile.FAST_TURBO_45
+        val turbo45 = request.profile in setOf(ScanProfile.FAST_TURBO_45,ScanProfile.HYPER_15,ScanProfile.HYPER_10)
         val reusePixels = request.profile == ScanProfile.FAST_REUSE || turbo45
         val roi = request.roi.normalized()
 
@@ -68,7 +68,7 @@ class CornerNumberTransitionDetector(
             }
         }
 
-        samplerFactory(request.sourceUri).use { sampler ->
+        samplerFactory(request.sourceUri).also { if (request.indexedRefinement) it.enableIndexedRefinement() }.use { sampler ->
             recognizerFactory().use { recognizer ->
                 val metadata = sampler.metadata
                 require(metadata.durationMs > 0L) { "Video duration is unavailable" }
@@ -257,7 +257,7 @@ class CornerNumberTransitionDetector(
                         repeat(laneCount - 1) {
                             add(
                                 RecognitionLane(
-                                    sampler = samplerFactory(request.sourceUri),
+                                    sampler = samplerFactory(request.sourceUri).also { if (request.indexedRefinement) it.enableIndexedRefinement() },
                                     recognizer = recognizerFactory(),
                                     targetFrameWidthPx = lane.targetFrameWidthPx
                                 )
@@ -340,7 +340,7 @@ class CornerNumberTransitionDetector(
                         repeat(laneCount - 1) {
                             add(
                                 RecognitionLane(
-                                    sampler = samplerFactory(request.sourceUri),
+                                    sampler = samplerFactory(request.sourceUri).also { if (request.indexedRefinement) it.enableIndexedRefinement() },
                                     recognizer = recognizerFactory(),
                                     targetFrameWidthPx = baseLane.targetFrameWidthPx
                                 )
@@ -395,7 +395,7 @@ class CornerNumberTransitionDetector(
                     )
                     onProgress(DetectionProgress("coarse_scan", "30-second safety fallback: $reason", 81))
                     val fallbackLane = RecognitionLane(
-                        sampler = samplerFactory(request.sourceUri),
+                        sampler = samplerFactory(request.sourceUri).also { if (request.indexedRefinement) it.enableIndexedRefinement() },
                         recognizer = recognizerFactory(),
                         targetFrameWidthPx = request.fallbackFrameWidthPx
                     )
@@ -532,7 +532,7 @@ class CornerNumberTransitionDetector(
                         progressSpan = 33
                     )
                     val (retryMarks, unresolved) = if (request.retryFailedBracketsWithExact && failedStandard.isNotEmpty()) {
-                        RecognitionLane(samplerFactory(request.sourceUri), recognizerFactory(), request.fallbackFrameWidthPx).use { retryLane ->
+                        RecognitionLane(samplerFactory(request.sourceUri).also { if (request.indexedRefinement) it.enableIndexedRefinement() }, recognizerFactory(), request.fallbackFrameWidthPx).use { retryLane ->
                             refineAll(failedStandard, 96, 2, retryLane)
                         }
                     } else emptyList<TransitionMark>() to failedStandard

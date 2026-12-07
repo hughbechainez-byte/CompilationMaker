@@ -110,7 +110,7 @@ class BatchScanRegressionTest {
                 androidx.test.espresso.Espresso.pressBack()
                 scenario.onActivity { activity ->
                     val spinner = activity.findViewById<android.widget.Spinner>(R.id.scanSpeedPicker)
-                    assertEquals(3,spinner.adapter.count)
+                    assertEquals(5,spinner.adapter.count)
                     assertEquals("Turbo 45s · Experimental",spinner.adapter.getItem(2).toString())
                 }
                 val header = onView(withId(R.id.completionOptionsHeader))

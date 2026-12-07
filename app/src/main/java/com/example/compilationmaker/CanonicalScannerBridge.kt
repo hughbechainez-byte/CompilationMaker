@@ -53,7 +53,7 @@ internal data class CanonicalScanProgress(
  * The sole production adapter for the imported v0.6.1 PTS-aware scanner.
  * The scanner owns rotation normalization, so the ROI supplied here is display-upright.
  */
-internal class CanonicalScannerBridge(private val context: Context, private val refinementLimit: Int? = null) {
+internal class CanonicalScannerBridge(private val context: Context, private val refinementLimit: Int? = null, private val indexedRefinement: Boolean = false) {
     suspend fun scan(
         sourceUri: Uri,
         scanWindow: ScanWindow,
@@ -65,9 +65,10 @@ internal class CanonicalScannerBridge(private val context: Context, private val 
         val profile = canonicalProfileFor(requestedIntervalMs, requestedProfileId)
         val fast30 = profile == DetectorScanProfile.FAST || profile == DetectorScanProfile.FAST_REUSE
         val turbo = profile == DetectorScanProfile.FAST_TURBO_45
+        val hyper = profile == DetectorScanProfile.HYPER_15 || profile == DetectorScanProfile.HYPER_10
         val legacyFast = profile == DetectorScanProfile.PIXEL_10_MEDIUM_RISK_SUPERFAST_30S
         val targetFrameWidthPx = when {
-            turbo -> 256
+            turbo || hyper -> 256
             fast30 || legacyFast -> 320
             profile == DetectorScanProfile.QUICK_5_MIN -> 384
             else -> 640
@@ -88,8 +89,9 @@ internal class CanonicalScannerBridge(private val context: Context, private val 
                 targetFrameWidthPx = targetFrameWidthPx,
                 fallbackFrameWidthPx = 640,
                 maxParallelRefinements = effectiveParallelism,
-                useKeyframeCoarseSeeking = fast30 || legacyFast || turbo,
-                retryFailedBracketsWithExact = fast30 || turbo
+                useKeyframeCoarseSeeking = fast30 || legacyFast || turbo || hyper,
+                retryFailedBracketsWithExact = fast30 || turbo || hyper,
+                indexedRefinement = indexedRefinement || hyper
             ),
             onProgress = { detectorProgress ->
                 val mapped = mapCanonicalProgress(detectorProgress)
@@ -129,6 +131,8 @@ internal fun canonicalProfileLabel(profile: DetectorScanProfile): String = when 
     DetectorScanProfile.FAST -> "Fast 30s"
     DetectorScanProfile.FAST_REUSE -> "Fast 30s · ROI reuse"
     DetectorScanProfile.FAST_TURBO_45 -> "Turbo 45s · Experimental"
+    DetectorScanProfile.HYPER_15 -> "HyperFast 15s · Prototype"
+    DetectorScanProfile.HYPER_10 -> "HyperFast 10s · Prototype"
     DetectorScanProfile.MONOTONIC_3_MIN -> "Pixel 10 Experimental - MONOTONIC 3m"
     DetectorScanProfile.QUICK_5_MIN -> "Pixel 10 Experimental - QUICK 5m"
     DetectorScanProfile.PIXEL_10_MEDIUM_RISK_SUPERFAST_30S -> "Pixel 10 Experimental - MEDIUM RISK - Superfast 30s"

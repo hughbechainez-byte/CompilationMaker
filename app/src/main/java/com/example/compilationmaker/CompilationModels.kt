@@ -65,6 +65,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
         format: ExportFormat,
         transitionStyle: TransitionStyle,
         outputFile: File? = null,
+        fastExport: Boolean = false,
         progress: (String, Int) -> Unit
     ): VerifiedCompilationOutput = withContext(Dispatchers.IO) {
         val safeFormat = if (format == ExportFormat.Webm) ExportFormat.Mp4 else format
@@ -88,6 +89,15 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                 "segments=${exactSegments.size} expectedDurationMs=$expectedDurationMs"
         )
 
+        if (fastExport) {
+            try {
+                Media3CompilationExporter(context).export(sourceUri,exactSegments,output,streamCopy=true,progress=progress)
+                val candidate = verifyCompilationOutput(output)
+                check(kotlin.math.abs(candidate.durationMs-expectedDurationMs)<=2_000L) { "Stream copy duration mismatch" }
+                return@withContext candidate
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { progress("Stream copy unavailable; falling back to exact export",57) }
+        }
         Media3CompilationExporter(context).export(sourceUri, exactSegments, output) { message, percent ->
             progress(message, percent)
         }

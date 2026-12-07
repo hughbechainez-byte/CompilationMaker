@@ -32,6 +32,7 @@ internal class Media3CompilationExporter(context: Context) {
         sourceUri: Uri,
         segments: List<SegmentWindow>,
         output: File,
+        streamCopy: Boolean = false,
         progress: (message: String, percent: Int) -> Unit
     ) {
         require(segments.isNotEmpty()) { "No segments to export" }
@@ -94,7 +95,7 @@ internal class Media3CompilationExporter(context: Context) {
                         // Every item is a clip of the same source URI, so its AAC samples are compatible.
                         // Keep video transcoding for exact visual boundaries, but avoid re-encoding audio.
                         .setTransmuxAudio(true)
-                        .setTransmuxVideo(false)
+                        .setTransmuxVideo(streamCopy)
                         .build()
                     val listener = object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {

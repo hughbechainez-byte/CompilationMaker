@@ -12,6 +12,9 @@
             </LinearLayout>
             <Button android:id="@+id/selectButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Choose videos" android:layout_marginTop="20dp"/>
             <TextView android:id="@+id/selectedVideo" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="No videos selected" android:paddingTop="5dp" android:maxLines="3" android:ellipsize="end" android:textSize="14sp"/>
+            <Button android:id="@+id/benchmarkButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Benchmark logs · Copy / Save" android:textAllCaps="false"/>
+            <androidx.appcompat.widget.SwitchCompat android:id="@+id/indexedRefinementSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Accelerated refinement · prototype"/>
+            <androidx.appcompat.widget.SwitchCompat android:id="@+id/fastExportSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Fast stream-copy export · approximate cuts"/>
             <TextView android:id="@+id/scanIntervalLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Scan method" android:textStyle="bold" android:layout_marginTop="16dp" android:labelFor="@+id/scanSpeedPicker"/>
             <Spinner android:id="@+id/scanSpeedPicker" android:layout_width="match_parent" android:layout_height="48dp"/>
             <TextView android:id="@+id/turboRiskHint" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Experimental: may miss brief or small number changes. Originals are kept. Exact exports are unchanged." android:textSize="12sp" android:visibility="gone"/>

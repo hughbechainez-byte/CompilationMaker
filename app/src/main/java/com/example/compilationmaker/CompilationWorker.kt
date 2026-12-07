@@ -156,7 +156,9 @@ class CompilationWorker(
         val scanModeOrdinal = settings.getInt(KEY_SCAN_MODE, ScanMode.StableCheckpoint.ordinal)
         val checkpointIntervalMs = settings.getLong(KEY_CHECKPOINT_INTERVAL_MS, 30_000L)
         val scannerProfileId = settings.getString(KEY_SCANNER_PROFILE_ID)
-        val experimentalTurbo = scannerProfileId == "FAST_TURBO_45"
+        val fastExport = settings.getBoolean("fastExport",false)
+        val indexedRefinement = settings.getBoolean("indexedRefinement",false)
+        val experimentalTurbo = fastExport || scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")
         val scanWindowRaw = settings.getString(KEY_SCAN_WINDOW)
         val expectedOutputPath = settings.getString(CompilationJobContract.KEY_EXPECTED_OUTPUT_PATH).orEmpty()
         val expectedOutputFile = expectedOutputPath.takeIf { it.isNotBlank() }?.let(::File)
@@ -219,6 +221,7 @@ class CompilationWorker(
         var failureReason: String? = null
         var outputForCleanup: File? = expectedOutputFile
 
+        val benchmark = PerformanceBenchmark(applicationContext,workId,scannerProfileId.orEmpty(),indexedRefinement,fastExport)
         return@withContext try {
             var scanResult = runScanWithMode(
                 workId = workId,
@@ -226,7 +229,8 @@ class CompilationWorker(
                 sourceUri = sourceUri,
                 scanWindow = scanWindow,
                 scanIntervalMs = checkpointIntervalMs,
-                scannerProfileId = scannerProfileId
+                scannerProfileId = scannerProfileId,
+                indexedRefinement = indexedRefinement
             ) { state, message, percent ->
                 val phase = progressPhaseForState(state, scanMode)
                 setProgressCompat(progress, phase, message, percent, pipelineState = state)
@@ -256,6 +260,7 @@ class CompilationWorker(
                 }
             }
 
+            benchmark.scanFinished(scanResult.reportPath)
             if (!scanResult.success) {
                 throw scanResult.failure ?: IllegalStateException(scanResult.failureReason ?: "Scan failed")
             }
@@ -354,14 +359,17 @@ class CompilationWorker(
             setProgressCompat(progress, "export", "Assembling compilation", 55, fallbackUsed)
             setForegroundCompat(progress, "export", "Assembling compilation", 55, fallbackUsed)
             // Export serially: concurrent scanning is allowed, but only one Media3 encoder is active.
+            benchmark.exportQueued()
             val renderedOutput = exportMutex.withLock {
+                benchmark.exportStarted()
                 engine.renderCompilation(
                 sourceUri = sourceUri,
                 segments = windows,
                 quality = quality,
                 format = format,
                 transitionStyle = transitionStyle,
-                outputFile = expectedOutputFile
+                outputFile = expectedOutputFile,
+                fastExport = fastExport
             ) { message, percent ->
                 val exportPercent = percent.coerceIn(55, 95)
                 setProgressCompat(progress, "export", message, exportPercent, fallbackUsed)
@@ -369,6 +377,7 @@ class CompilationWorker(
                 if (!isActive) throw CancellationException("Job cancelled")
             }
             }
+            benchmark.exportFinished(renderedOutput.file.length())
             outputForCleanup = renderedOutput.file
 
             setProgressCompat(progress, "verify", "Verifying compilation output", 96, fallbackUsed)
@@ -483,6 +492,7 @@ class CompilationWorker(
                 "[worker] returning success terminalKind=${decision.kind.name} confirmed=${scanResult.confirmedTransitionCount} " +
                     "provisional=${scanResult.provisionalTransitionCount} thread=${Thread.currentThread().name}"
             )
+            benchmark.success = true
             Result.success(resultBuilder.putAll(result)
                 .putString(CompletionAutomation.KEY_COMPLETION_STATUS,autoStatus).build())
         } catch (cancelled: CancellationException) {
@@ -526,6 +536,7 @@ class CompilationWorker(
                 CompilationJobContract.KEY_ERROR_TYPE to e::class.java.name
             ))
         } finally {
+            runCatching { benchmark.save() }
             engine.close()
         }
     }
@@ -537,10 +548,11 @@ class CompilationWorker(
         scanWindow: ScanWindow,
         scanIntervalMs: Long,
         scannerProfileId: String?,
+        indexedRefinement: Boolean = false,
         progress: (CompilationPipelineState, String, Int) -> Unit
     ): ScanTaskResult = withContext(Dispatchers.IO) {
         return@withContext try {
-            val result = CanonicalScannerBridge(applicationContext,refinementLimit).scan(
+            val result = CanonicalScannerBridge(applicationContext,refinementLimit,indexedRefinement).scan(
                 sourceUri = sourceUri,
                 scanWindow = scanWindow,
                 requestedIntervalMs = scanIntervalMs,
