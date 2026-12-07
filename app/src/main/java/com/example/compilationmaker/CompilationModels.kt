@@ -66,6 +66,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
         transitionStyle: TransitionStyle,
         outputFile: File? = null,
         fastExport: Boolean = false,
+        hybridExport: Boolean = false,
         progress: (String, Int) -> Unit
     ): VerifiedCompilationOutput = withContext(Dispatchers.IO) {
         val safeFormat = if (format == ExportFormat.Webm) ExportFormat.Mp4 else format
@@ -89,6 +90,15 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                 "segments=${exactSegments.size} expectedDurationMs=$expectedDurationMs"
         )
 
+        if (hybridExport && exactSegments.size == 1) {
+            try {
+                Media3CompilationExporter(context).export(sourceUri,exactSegments,output,hybrid=true,progress=progress)
+                val candidate=verifyCompilationOutput(output)
+                check(kotlin.math.abs(candidate.durationMs-expectedDurationMs)<=2_000L)
+                return@withContext candidate
+            } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(failure:Exception) { progress("Hybrid trim unavailable; using exact export",57) }
+        } else if(hybridExport) progress("Hybrid trim supports one clip; using exact export",57)
         if (fastExport) {
             try {
                 Media3CompilationExporter(context).export(sourceUri,exactSegments,output,streamCopy=true,progress=progress)

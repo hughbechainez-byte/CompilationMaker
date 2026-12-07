@@ -33,6 +33,7 @@ internal class Media3CompilationExporter(context: Context) {
         segments: List<SegmentWindow>,
         output: File,
         streamCopy: Boolean = false,
+        hybrid: Boolean = false,
         progress: (message: String, percent: Int) -> Unit
     ) {
         require(segments.isNotEmpty()) { "No segments to export" }
@@ -118,11 +119,15 @@ internal class Media3CompilationExporter(context: Context) {
                             finishWithFailure(exportException, cancelTransformer = false)
                         }
                     }
-                    val activeTransformer = Transformer.Builder(appContext)
+                    val builder = Transformer.Builder(appContext)
                         .setAudioMimeType(MimeTypes.AUDIO_AAC)
                         .setVideoMimeType(MimeTypes.VIDEO_H264)
                         .addListener(listener)
-                        .build()
+                    if(hybrid) {
+                        val method=builder.javaClass.methods.firstOrNull { it.name=="experimentalSetTrimOptimizationEnabled" && it.parameterTypes.size==1 } ?: error("Media3 trim optimization unavailable")
+                        method.invoke(builder,true)
+                    }
+                    val activeTransformer=builder.build()
                     transformer = activeTransformer
 
                     val progressHolder = ProgressHolder()
@@ -151,7 +156,8 @@ internal class Media3CompilationExporter(context: Context) {
                     }
 
                     progress("Starting Media3 exact-boundary export", 60)
-                    activeTransformer.start(composition, output.absolutePath)
+                    if(hybrid) activeTransformer.start(editedItems.single(),output.absolutePath)
+                    else activeTransformer.start(composition, output.absolutePath)
                     progressTicker?.let(handler::post)
                 } catch (failure: Throwable) {
                     finishWithFailure(failure, cancelTransformer = true)

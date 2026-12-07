@@ -157,8 +157,9 @@ class CompilationWorker(
         val checkpointIntervalMs = settings.getLong(KEY_CHECKPOINT_INTERVAL_MS, 30_000L)
         val scannerProfileId = settings.getString(KEY_SCANNER_PROFILE_ID)
         val fastExport = settings.getBoolean("fastExport",false)
+        val hybridExport = settings.getBoolean("hybridExport",false)
         val indexedRefinement = settings.getBoolean("indexedRefinement",false)
-        val experimentalTurbo = fastExport || scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")
+        val experimentalTurbo = fastExport || hybridExport || scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")
         val scanWindowRaw = settings.getString(KEY_SCAN_WINDOW)
         val expectedOutputPath = settings.getString(CompilationJobContract.KEY_EXPECTED_OUTPUT_PATH).orEmpty()
         val expectedOutputFile = expectedOutputPath.takeIf { it.isNotBlank() }?.let(::File)
@@ -369,7 +370,8 @@ class CompilationWorker(
                 format = format,
                 transitionStyle = transitionStyle,
                 outputFile = expectedOutputFile,
-                fastExport = fastExport
+                fastExport = fastExport,
+                hybridExport = hybridExport
             ) { message, percent ->
                 val exportPercent = percent.coerceIn(55, 95)
                 setProgressCompat(progress, "export", message, exportPercent, fallbackUsed)

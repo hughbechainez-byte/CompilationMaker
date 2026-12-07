@@ -284,6 +284,7 @@ class MainActivity : AppCompatActivity() {
             if (pending > 0) menu.add(0,10,5,"Approve original deletion ($pending)")
             menu.add(0, 4, 5, "Check for updates")
             menu.add(0, 5, 4, "View log")
+            menu.add(0, 11, 6, "Version manager")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> editScanArea()
@@ -297,6 +298,7 @@ class MainActivity : AppCompatActivity() {
                         binding.mainPanel.post { binding.mainPanel.smoothScrollTo(0,binding.completionOptionsContainer.top) }
                     }
                     10 -> offerCompletionDeletion()
+                    11 -> openVersionManager()
                 }
                 true
             }
@@ -432,10 +434,13 @@ class MainActivity : AppCompatActivity() {
         binding.cleanupShortcut.setOnClickListener { openStorageCleanup() }
         binding.updateShortcut.setOnClickListener { checkForUpdates(force = true) }
         binding.benchmarkButton.setOnClickListener { showBenchmarks() }
+        binding.versionManagerButton.setOnClickListener { openVersionManager() }
+        binding.hybridExportSwitch.isChecked = profilePrefs.getBoolean("hybridExport",false)
+        binding.hybridExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("hybridExport",v).apply(); if(v) binding.fastExportSwitch.isChecked=false }
         binding.indexedRefinementSwitch.isChecked = profilePrefs.getBoolean("indexed",false)
         binding.indexedRefinementSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("indexed",v).apply() }
         binding.fastExportSwitch.isChecked = profilePrefs.getBoolean("fastExport",false)
-        binding.fastExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("fastExport",v).apply() }
+        binding.fastExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("fastExport",v).apply(); if(v) binding.hybridExportSwitch.isChecked=false }
         binding.batchResultsButton.setOnClickListener { showBatchHistory() }
         setUpCompletionControls()
 
@@ -683,6 +688,7 @@ class MainActivity : AppCompatActivity() {
             .putString(CompilationWorker.KEY_SCANNER_PROFILE_ID, scanProfile.scannerProfileId)
             .putBoolean("indexedRefinement",profilePrefs.getBoolean("indexed",false))
             .putBoolean("fastExport",profilePrefs.getBoolean("fastExport",false))
+            .putBoolean("hybridExport",profilePrefs.getBoolean("hybridExport",false))
             .putInt(CompilationWorker.KEY_EXPERIMENTAL_DOWNSCALE, 0)
             .putInt(CompilationWorker.KEY_QUALITY_ORDINAL, quality.ordinal)
             .putInt(CompilationWorker.KEY_FORMAT_ORDINAL, format.ordinal)
@@ -801,7 +807,7 @@ class MainActivity : AppCompatActivity() {
                             createExpectedCompilationOutput(format).absolutePath)
                     }
                     BatchPlan("${System.currentTimeMillis()}-${UUID.randomUUID()}", items, area, profile,
-                        quality.ordinal, format.ordinal, transitionStyle.ordinal, indexedRefinement=profilePrefs.getBoolean("indexed",false), fastExport=profilePrefs.getBoolean("fastExport",false)).also(batchQueue::remember)
+                        quality.ordinal, format.ordinal, transitionStyle.ordinal, indexedRefinement=profilePrefs.getBoolean("indexed",false), fastExport=profilePrefs.getBoolean("fastExport",false),hybridExport=profilePrefs.getBoolean("hybridExport",false)).also(batchQueue::remember)
                 }
                 dismissCompilationWorkObserver()
                 observeBatch(plan)
@@ -2071,46 +2077,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showUpdateCatalogDialog(updates: List<UpdateInfo>) {
-        val current = BuildConfig.VERSION_NAME.ifBlank { "0.0.0" }
-        val downloadable = updates
-            .filter { it.downloadUrl.isNotBlank() && it.versionName.isNotBlank() }
-            .map { info ->
-                val suffix = if (isRemoteVersionNewer(info.versionName, current)) " (newer)" else ""
-                info to "${info.versionName}$suffix"
-            }
-
-        if (downloadable.isEmpty()) {
-            runOnUiThread {
-                emitUpdateStatus("No downloadable updates found in release feed.")
-            }
-            return
+    private fun openVersionManager() {
+        if (updateCheckInFlight || updateDownloadInFlight) return
+        updateCheckInFlight=true
+        lifecycleScope.launch {
+            try {
+                val releases=withContext(Dispatchers.IO) { fetchVersionHistory() }
+                showUpdateCatalogDialog(releases)
+            } finally { updateCheckInFlight=false }
         }
+    }
 
-        val candidates = downloadable.map { it.first }
-        runOnUiThread {
-            AlertDialog.Builder(this)
-                .setTitle("Available updates")
-                .setItems(downloadable.map { it.second }.toTypedArray()) { _, index ->
-                    val info = candidates[index]
-                    AlertDialog.Builder(this)
-                        .setTitle("Install ${info.versionName}")
-                        .setMessage(
-                            if (info.releaseNotes.isBlank()) {
-                                "Install ${info.versionName}?"
-                            } else {
-                                info.releaseNotes
-                            }
-                        )
-                        .setPositiveButton("Install") { _, _ ->
-                            downloadAndInstallUpdate(info)
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+    private fun fetchVersionHistory(): List<UpdateInfo> {
+        val rows=mutableListOf<UpdateInfo>()
+        for(page in 1..5) {
+            val separator=if(fallbackReleasesEndpoint.contains("?")) "&" else "?"
+            val raw=fetchUrlText(fallbackReleasesEndpoint+separator+"per_page=100&page=$page") ?: break
+            val array=runCatching { JSONArray(raw) }.getOrNull() ?: break
+            for(i in 0 until array.length()) parseReleaseToUpdateInfo(array.optJSONObject(i))?.let(rows::add)
+            if(array.length()<100) break
+        }
+        return rows.distinctBy { it.versionName }.sortedByDescending { updateVersionCode(it.versionName) }
+    }
+
+    private fun showUpdateCatalogDialog(updates: List<UpdateInfo>) {
+        if(updates.isEmpty()) { emitUpdateStatus("No signed releases found.");return }
+        val current=BuildConfig.VERSION_NAME
+        val labels=updates.map {
+            val status=when {
+                isRemoteVersionNewer(it.versionName,current) -> "newer"
+                isRemoteVersionNewer(current,it.versionName) -> "older"
+                else -> "installed"
+            }
+            "${it.versionName} · $status"
+        }
+        AlertDialog.Builder(this).setTitle("Version manager · installed $current")
+            .setItems(labels.toTypedArray()) { _,i ->
+                val info=updates[i]
+                val older=isRemoteVersionNewer(current,info.versionName)
+                if(older) AlertDialog.Builder(this)
+                    .setTitle("Download older version ${info.versionName}")
+                    .setMessage("Android blocks ordinary downgrades. Save all unsaved compilations and benchmark logs first. Uninstalling the current app removes private files, settings and history. Public Movies and Downloads files remain. This downloads a signature-checked APK to Downloads; it does not uninstall anything.")
+                    .setPositiveButton("Save verified APK") { _,_ -> saveRollbackApk(info) }
+                    .setNegativeButton("Cancel",null).show()
+                else if(isRemoteVersionNewer(info.versionName,current)) showUpdateAvailableDialog(info)
+                else emitUpdateStatus("This version is already installed.")
+            }.setNegativeButton("Close",null).show()
+    }
+
+    private fun saveRollbackApk(info: UpdateInfo) {
+        if(hasActiveCompilation() || updateDownloadInFlight) { emitUpdateStatus("Finish active compilations first.");return }
+        if(!isOfficialUpdateUrl(info.downloadUrl,info.versionName)) return
+        updateDownloadInFlight=true
+        lifecycleScope.launch {
+            try {
+                val name=withContext(Dispatchers.IO) {
+                    val apk=downloadUpdateApk(info,allowOlder=true) ?: error("APK verification failed")
+                    if(Build.VERSION.SDK_INT<29) error("Saving rollback APK requires Android 10 or later")
+                    val values=android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Downloads.DISPLAY_NAME,apk.name)
+                        put(android.provider.MediaStore.Downloads.MIME_TYPE,"application/vnd.android.package-archive")
+                        put(android.provider.MediaStore.Downloads.RELATIVE_PATH,"Download/CompilationMaker")
+                        put(android.provider.MediaStore.Downloads.IS_PENDING,1)
+                    }
+                    val uri=contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values) ?: error("Cannot create Downloads file")
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { out -> apk.inputStream().use { it.copyTo(out) } } ?: error("Cannot write APK")
+                        check(contentResolver.update(uri,android.content.ContentValues().apply { put(android.provider.MediaStore.Downloads.IS_PENDING,0) },null,null)==1)
+                    } catch(e:Exception) { contentResolver.delete(uri,null,null);throw e }
+                    apk.name
                 }
-                .setPositiveButton("Cancel", null)
-                .show()
-            emitUpdateStatus("Available updates: ${candidates.size}")
+                AlertDialog.Builder(this@MainActivity).setTitle("Older APK saved")
+                    .setMessage("Downloads/CompilationMaker/$name\n\nAfter backing up private videos and logs, manually uninstall the current app and open this APK from Files. No data has been deleted.")
+                    .setPositiveButton("OK",null).show()
+            } catch(e:Exception) { emitUpdateStatus("Rollback download failed: ${e.message}") }
+            finally { updateDownloadInFlight=false }
         }
     }
 
@@ -2200,7 +2241,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun downloadUpdateApk(info: UpdateInfo): File? {
+    private fun downloadUpdateApk(info: UpdateInfo,allowOlder: Boolean=false): File? {
         val targetDir = File(cacheDir, "updates").apply { mkdirs() }
         targetDir.listFiles()
             ?.filter { it.extension.equals("apk", ignoreCase = true) }
@@ -2234,7 +2275,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            if (target.length() > 0L && validateUpdateApk(target,info.versionName)) target else {
+            if (target.length() > 0L && validateUpdateApk(target,info.versionName,allowOlder)) target else {
                 target.delete()
                 null
             }
@@ -2416,7 +2457,7 @@ class MainActivity : AppCompatActivity() {
             url == "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/$version/CompilationMaker-$version.apk"
 
     @Suppress("DEPRECATION")
-    private fun validateUpdateApk(file: File, version: String): Boolean = runCatching {
+    private fun validateUpdateApk(file: File, version: String,allowOlder: Boolean=false): Boolean = runCatching {
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val installed = packageManager.getPackageInfo(packageName,flags)
         val archive = packageManager.getPackageArchiveInfo(file.absolutePath,flags) ?: return false
@@ -2424,7 +2465,8 @@ class MainActivity : AppCompatActivity() {
             archive.versionName?.trimStart('v','V') != version.trimStart('v','V')) return false
         val installedCode = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
         val archiveCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
-        if (archiveCode <= installedCode) return false
+        if (!allowOlder && archiveCode <= installedCode) return false
+        if (allowOlder && archiveCode >= installedCode) return false
         val installedSigners = if (Build.VERSION.SDK_INT >= 28) installed.signingInfo?.apkContentsSigners else installed.signatures
         val archiveSigners = if (Build.VERSION.SDK_INT >= 28) archive.signingInfo?.apkContentsSigners else archive.signatures
         val expected = installedSigners.orEmpty().map { it.toCharsString() }.toSet()

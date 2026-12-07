@@ -151,7 +151,7 @@ internal class DeviceCleanupIndex(context: Context) {
         // Older batch results also record exact source/output paths. Never infer from dates or names.
         val queue = BatchQueue(app)
         queue.history().forEach { plan -> plan.items.forEach { item ->
-            if (!plan.fastExport && plan.profile !in setOf("FAST_TURBO_45","HYPER_15","HYPER_10") && queue.result(item.id)?.outcome == BatchOutcome.SAVED &&
+            if (!plan.fastExport && !plan.hybridExport && plan.profile !in setOf("FAST_TURBO_45","HYPER_15","HYPER_10") && queue.result(item.id)?.outcome == BatchOutcome.SAVED &&
                 recordedHistory.none { it.outputPath == item.path && it.confirmed == false }) links += item.uri to item.path
         } }
         val last = CompilationJobStore(app).loadLastSuccess()

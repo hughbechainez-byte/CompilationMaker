@@ -17,13 +17,13 @@ import java.util.UUID
 internal data class BatchItem(val id: UUID, val uri: String, val name: String, val path: String)
 
 internal data class BatchPlan(val id: String, val items: List<BatchItem>, val area: String, val profile: String,
-                              val quality: Int, val format: Int, val style: Int, val continuous: Boolean = true, val parallelism: Int = 2, val indexedRefinement: Boolean = false, val fastExport: Boolean = false) {
+                              val quality: Int, val format: Int, val style: Int, val continuous: Boolean = true, val parallelism: Int = 2, val indexedRefinement: Boolean = false, val fastExport: Boolean = false, val hybridExport: Boolean = false) {
     val laneCount get() = parallelism.coerceIn(1, 2).coerceAtMost(items.size.coerceAtLeast(1))
     val workName get() = "compilation_batch_$id"
     val workerId: UUID get() = UUID.nameUUIDFromBytes(workName.toByteArray(Charsets.UTF_8))
 
     fun json() = JSONObject().put("id", id).put("area", area).put("profile", profile)
-        .put("quality",quality).put("format",format).put("style",style).put("continuous",continuous).put("parallelism",parallelism).put("indexedRefinement",indexedRefinement).put("fastExport",fastExport).put("items", JSONArray().apply {
+        .put("quality",quality).put("format",format).put("style",style).put("continuous",continuous).put("parallelism",parallelism).put("indexedRefinement",indexedRefinement).put("fastExport",fastExport).put("hybridExport",hybridExport).put("items", JSONArray().apply {
             items.forEach { put(JSONObject().put("id",it.id.toString()).put("uri",it.uri).put("name",it.name).put("path",it.path)) }
         }).toString()
 
@@ -36,7 +36,7 @@ internal data class BatchPlan(val id: String, val items: List<BatchItem>, val ar
                 BatchItem(UUID.fromString(row.getString("id")),row.getString("uri"),row.getString("name"),row.getString("path"))
             }
             return BatchPlan(j.getString("id"),items,j.getString("area"),j.getString("profile"),
-                j.getInt("quality"),j.getInt("format"),j.getInt("style"),j.optBoolean("continuous",false),j.optInt("parallelism",1).coerceIn(1,2),j.optBoolean("indexedRefinement"),j.optBoolean("fastExport"))
+                j.getInt("quality"),j.getInt("format"),j.getInt("style"),j.optBoolean("continuous",false),j.optInt("parallelism",1).coerceIn(1,2),j.optBoolean("indexedRefinement"),j.optBoolean("fastExport"),j.optBoolean("hybridExport"))
         }
     }
 }
@@ -104,6 +104,7 @@ internal class BatchQueue(context: Context) {
                 CompilationWorker.KEY_CHECKPOINT_INTERVAL_MS to (compilationScanProfiles().firstOrNull { it.scannerProfileId == plan.profile }?.frameStepMs ?: 30_000L),
                 "indexedRefinement" to plan.indexedRefinement,
                 "fastExport" to plan.fastExport,
+                "hybridExport" to plan.hybridExport,
                 CompilationWorker.KEY_SCANNER_PROFILE_ID to plan.profile,
                 CompilationWorker.KEY_QUALITY_ORDINAL to plan.quality,
                 CompilationWorker.KEY_FORMAT_ORDINAL to plan.format,
@@ -124,6 +125,7 @@ internal class BatchQueue(context: Context) {
         CompilationWorker.KEY_CHECKPOINT_INTERVAL_MS to (compilationScanProfiles().firstOrNull { it.scannerProfileId == plan.profile }?.frameStepMs ?: 30_000L),
                 "indexedRefinement" to plan.indexedRefinement,
                 "fastExport" to plan.fastExport,
+                "hybridExport" to plan.hybridExport,
         CompilationWorker.KEY_SCANNER_PROFILE_ID to plan.profile,
         CompilationWorker.KEY_QUALITY_ORDINAL to plan.quality,
         CompilationWorker.KEY_FORMAT_ORDINAL to plan.format,
