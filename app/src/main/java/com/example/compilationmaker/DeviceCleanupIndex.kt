@@ -146,17 +146,20 @@ internal class DeviceCleanupIndex(context: Context) {
             prefs.edit().putString("copy:${file.absolutePath}",JSONObject().put("uri",match.uri.toString())
                 .put("hash",fingerprint).put("bytes",match.bytes).toString()).commit()
         }
-        val links = history.load().filter { !it.sourceDeleted && it.confirmed != false }.map { it.sourceUri to it.outputPath }.toMutableList()
+        val recordedHistory = history.load()
+        val links = recordedHistory.filter { !it.sourceDeleted && it.confirmed != false }.map { it.sourceUri to it.outputPath }.toMutableList()
         // Older batch results also record exact source/output paths. Never infer from dates or names.
         val queue = BatchQueue(app)
         queue.history().forEach { plan -> plan.items.forEach { item ->
-            if (queue.result(item.id)?.outcome == BatchOutcome.SAVED &&
-                history.load().none { it.outputPath == item.path && it.confirmed == false }) links += item.uri to item.path
+            if (plan.profile != "FAST_TURBO_45" && queue.result(item.id)?.outcome == BatchOutcome.SAVED &&
+                recordedHistory.none { it.outputPath == item.path && it.confirmed == false }) links += item.uri to item.path
         } }
         val last = CompilationJobStore(app).loadLastSuccess()
-        if (last != null && last.state == CompilationPipelineState.SUCCEEDED) links += last.sourceUri to last.outputPath
+        if (last != null && last.state == CompilationPipelineState.SUCCEEDED &&
+            recordedHistory.none { it.outputPath == last.outputPath && it.confirmed == false }) links += last.sourceUri to last.outputPath
         receipts.filter { it.confirmed && it.deletion != "deleted" }.forEach { links += it.source to it.outputPath }
-        val excluded = receipts.filter { !it.confirmed }.map { it.outputPath }.toSet()
+        val excluded = (receipts.filter { !it.confirmed }.map { it.outputPath } +
+            recordedHistory.filter { it.confirmed == false }.map { it.outputPath }).toSet()
         val pairs = links.distinct().mapNotNull { (source,path) ->
             if (source.isBlank() || path in excluded) return@mapNotNull null
             val export = copies[path] ?: return@mapNotNull null

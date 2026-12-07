@@ -35,7 +35,8 @@ enum class ScanProfile(val label: String, val checkpointIntervalMs: Long) {
     BALANCED("Balanced - 10 second skim", 10_000L),
     PRECISE("Precise - 3 second skim", 3_000L),
     FAST_REUSE("Fast 30s · ROI reuse", 30_000L),
-    PIXEL_10_MEDIUM_RISK_SUPERFAST_30S("Legacy superfast 30s", 30_000L)
+    PIXEL_10_MEDIUM_RISK_SUPERFAST_30S("Legacy superfast 30s", 30_000L),
+    FAST_TURBO_45("Turbo 45s · Experimental",45_000L)
 }
 
 data class SourceVideoMetadata(

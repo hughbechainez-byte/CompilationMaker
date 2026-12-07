@@ -64,8 +64,10 @@ internal class CanonicalScannerBridge(private val context: Context, private val 
     ): CanonicalScanBridgeResult {
         val profile = canonicalProfileFor(requestedIntervalMs, requestedProfileId)
         val fast30 = profile == DetectorScanProfile.FAST || profile == DetectorScanProfile.FAST_REUSE
+        val turbo = profile == DetectorScanProfile.FAST_TURBO_45
         val legacyFast = profile == DetectorScanProfile.PIXEL_10_MEDIUM_RISK_SUPERFAST_30S
         val targetFrameWidthPx = when {
+            turbo -> 256
             fast30 || legacyFast -> 320
             profile == DetectorScanProfile.QUICK_5_MIN -> 384
             else -> 640
@@ -86,8 +88,8 @@ internal class CanonicalScannerBridge(private val context: Context, private val 
                 targetFrameWidthPx = targetFrameWidthPx,
                 fallbackFrameWidthPx = 640,
                 maxParallelRefinements = effectiveParallelism,
-                useKeyframeCoarseSeeking = fast30 || legacyFast,
-                retryFailedBracketsWithExact = fast30
+                useKeyframeCoarseSeeking = fast30 || legacyFast || turbo,
+                retryFailedBracketsWithExact = fast30 || turbo
             ),
             onProgress = { detectorProgress ->
                 val mapped = mapCanonicalProgress(detectorProgress)
@@ -126,6 +128,7 @@ internal fun canonicalProfileFor(
 internal fun canonicalProfileLabel(profile: DetectorScanProfile): String = when (profile) {
     DetectorScanProfile.FAST -> "Fast 30s"
     DetectorScanProfile.FAST_REUSE -> "Fast 30s · ROI reuse"
+    DetectorScanProfile.FAST_TURBO_45 -> "Turbo 45s · Experimental"
     DetectorScanProfile.MONOTONIC_3_MIN -> "Pixel 10 Experimental - MONOTONIC 3m"
     DetectorScanProfile.QUICK_5_MIN -> "Pixel 10 Experimental - QUICK 5m"
     DetectorScanProfile.PIXEL_10_MEDIUM_RISK_SUPERFAST_30S -> "Pixel 10 Experimental - MEDIUM RISK - Superfast 30s"
@@ -175,7 +178,7 @@ internal fun mapCanonicalResult(result: TransitionDetectionResult): CanonicalSca
     }
     val candidateCount = maxOf(result.metrics.candidateCount, transitions.size)
     val strategyFallbackReason = result.warnings.firstOrNull {
-        it.startsWith(CANONICAL_MONOTONIC_FALLBACK_WARNING_PREFIX)
+        it.startsWith(CANONICAL_MONOTONIC_FALLBACK_WARNING_PREFIX) || it.startsWith("Turbo 45s fell back")
     }
     return CanonicalScanBridgeResult(
         segments = planExactTransitionSegments(timestamps, result.videoDurationMs),

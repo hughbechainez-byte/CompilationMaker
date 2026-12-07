@@ -4,12 +4,17 @@
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
                 <TextView android:id="@+id/titleText" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Compilation Maker" android:textSize="24sp" android:textStyle="bold"/>
-                <Button android:id="@+id/menuButton" android:layout_width="48dp" android:layout_height="48dp" android:text="⋮" android:textSize="24sp" android:contentDescription="More options" android:padding="0dp" style="?android:attr/borderlessButtonStyle"/>
+            </LinearLayout>
+            <Button android:id="@+id/menuButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="Options" android:textAllCaps="false" android:contentDescription="More options"/>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                <Button android:id="@+id/cleanupShortcut" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Storage cleanup" android:textAllCaps="false"/>
+                <Button android:id="@+id/updateShortcut" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Check for updates" android:textAllCaps="false"/>
             </LinearLayout>
             <Button android:id="@+id/selectButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Choose videos" android:layout_marginTop="20dp"/>
             <TextView android:id="@+id/selectedVideo" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="No videos selected" android:paddingTop="5dp" android:maxLines="3" android:ellipsize="end" android:textSize="14sp"/>
             <TextView android:id="@+id/scanIntervalLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Scan method" android:textStyle="bold" android:layout_marginTop="16dp" android:labelFor="@+id/scanSpeedPicker"/>
             <Spinner android:id="@+id/scanSpeedPicker" android:layout_width="match_parent" android:layout_height="48dp"/>
+            <TextView android:id="@+id/turboRiskHint" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Experimental: may miss brief or small number changes. Originals are kept. Exact exports are unchanged." android:textSize="12sp" android:visibility="gone"/>
             <TextView android:id="@+id/transitionStyleLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Transitions" android:textStyle="bold" android:layout_marginTop="16dp" android:labelFor="@+id/transitionStylePicker"/>
             <Spinner android:id="@+id/transitionStylePicker" android:layout_width="match_parent" android:layout_height="48dp"/>
             <Spinner android:id="@+id/qualityPicker" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone"/>

@@ -54,7 +54,8 @@ class CornerNumberTransitionDetector(
         val ocrInferences = AtomicInteger(0)
         val reusedCrops = AtomicInteger(0)
         val coarseOverlays = CoarseOverlayCache()
-        val reusePixels = request.profile == ScanProfile.FAST_REUSE
+        val turbo45 = request.profile == ScanProfile.FAST_TURBO_45
+        val reusePixels = request.profile == ScanProfile.FAST_REUSE || turbo45
         val roi = request.roi.normalized()
 
         suspend fun emitCore(event: CoreActivityEvent) {
@@ -383,7 +384,8 @@ class CornerNumberTransitionDetector(
                 }
 
                 suspend fun standardFastFallback(reason: String): Triple<List<StatePoint>, List<TransitionBracket>, List<TransitionMark>> {
-                    warnings += "Monotonic turbo fell back to the proven 30-second scan: $reason"
+                    warnings += if (turbo45) "Turbo 45s fell back to the proven 30-second scan: $reason"
+                        else "Monotonic turbo fell back to the proven 30-second scan: $reason"
                     emitCore(
                         CoreActivityEvent(
                             CoreActivityStage.MONOTONIC_PLANNING,
@@ -391,7 +393,7 @@ class CornerNumberTransitionDetector(
                             reason
                         )
                     )
-                    onProgress(DetectionProgress("coarse_scan", "Monotonic safety fallback: $reason", 81))
+                    onProgress(DetectionProgress("coarse_scan", "30-second safety fallback: $reason", 81))
                     val fallbackLane = RecognitionLane(
                         sampler = samplerFactory(request.sourceUri),
                         recognizer = recognizerFactory(),
@@ -516,15 +518,16 @@ class CornerNumberTransitionDetector(
                         request.profile.checkpointIntervalMs,
                         progressStart = 5,
                         progressSpan = 60,
-                        label = "Checkpoint"
+                        label = if (turbo45) "Turbo checkpoint" else "Checkpoint"
                     )
-                    finalTimeline = despikeStatePoints(coarse)
-                    finalBrackets = buildTransitionBrackets(finalTimeline)
-                    if (finalBrackets.any { it.fromNumber != null && it.toNumber != it.fromNumber + 1 }) {
+                    val timeline = despikeStatePoints(coarse)
+                    val brackets = buildTransitionBrackets(timeline)
+                    val nonSequential = brackets.any { it.fromNumber != null && it.toNumber != it.fromNumber + 1 }
+                    if (nonSequential) {
                         warnings += "One or more coarse states were non-sequential; inspect those rows before integration."
                     }
                     val (standardMarks, failedStandard) = refineAll(
-                        finalBrackets,
+                        brackets,
                         progressStart = 65,
                         progressSpan = 33
                     )
@@ -536,7 +539,24 @@ class CornerNumberTransitionDetector(
                     unresolved.forEach { bracket ->
                         warnings += "Could not persistently confirm ${bracket.fromNumber ?: "none"} -> ${bracket.toNumber} in ${formatTimestampMs(bracket.startMs)}..${formatTimestampMs(bracket.endMs)}"
                     }
-                    marks = standardMarks + retryMarks
+                    val detected = standardMarks + retryMarks
+                    val suspicious = when {
+                        nonSequential -> "non-sequential checkpoint numbers"
+                        unresolved.isNotEmpty() -> "unresolved transitions"
+                        detected.isEmpty() -> "no confirmed transitions"
+                        coarse.count { it.value != null } * 2 < coarse.size -> "too few readable checkpoints"
+                        else -> null
+                    }
+                    if (turbo45 && suspicious != null) {
+                        val fallback = standardFastFallback(suspicious)
+                        finalTimeline = fallback.first
+                        finalBrackets = fallback.second
+                        marks = fallback.third
+                    } else {
+                        finalTimeline = timeline
+                        finalBrackets = brackets
+                        marks = detected
+                    }
                 }
 
                 val wallMs = android.os.SystemClock.elapsedRealtime() - started

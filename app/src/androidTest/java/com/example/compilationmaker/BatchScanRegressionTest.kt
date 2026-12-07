@@ -102,6 +102,17 @@ class BatchScanRegressionTest {
         ui.edit().putBoolean("expanded",true).commit()
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                onView(withId(R.id.menuButton)).perform(scrollTo()).check(matches(isDisplayed()))
+                onView(withId(R.id.cleanupShortcut)).check(matches(isDisplayed()))
+                onView(withId(R.id.updateShortcut)).check(matches(isDisplayed()))
+                onView(withId(R.id.menuButton)).perform(click())
+                onView(withText("Check for updates")).check(matches(isDisplayed()))
+                androidx.test.espresso.Espresso.pressBack()
+                scenario.onActivity { activity ->
+                    val spinner = activity.findViewById<android.widget.Spinner>(R.id.scanSpeedPicker)
+                    assertEquals(3,spinner.adapter.count)
+                    assertEquals("Turbo 45s · Experimental",spinner.adapter.getItem(2).toString())
+                }
                 val header = onView(withId(R.id.completionOptionsHeader))
                 val save = onView(withId(R.id.autoSaveSwitch))
                 val delete = onView(withId(R.id.autoDeleteSwitch))
@@ -139,8 +150,8 @@ class BatchScanRegressionTest {
         val bridge = CanonicalScannerBridge(ctx)
         var reference: List<Long>? = null
         // Alternate mode order to include both cold and warmed recognition.
-        for (mode in listOf("FAST","FAST_REUSE","FAST_REUSE","FAST")) {
-            val scan = bridge.scan(source, defaultScanArea, 30_000L,mode,{ _,_,_ -> })
+        for (mode in listOf("FAST","FAST_REUSE","FAST_REUSE","FAST","FAST_TURBO_45")) {
+            val scan = bridge.scan(source, defaultScanArea, if (mode == "FAST_TURBO_45") 45_000L else 30_000L,mode,{ _,_,_ -> })
             val report = JSONObject(File(scan.reportPath).readText())
             val marks = scan.transitionSummaries.map { it.actualFramePtsMs }
             assertEquals(listOf(1,2),scan.transitionSummaries.map { it.toNumber })

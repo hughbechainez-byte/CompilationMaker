@@ -156,6 +156,7 @@ class CompilationWorker(
         val scanModeOrdinal = settings.getInt(KEY_SCAN_MODE, ScanMode.StableCheckpoint.ordinal)
         val checkpointIntervalMs = settings.getLong(KEY_CHECKPOINT_INTERVAL_MS, 30_000L)
         val scannerProfileId = settings.getString(KEY_SCANNER_PROFILE_ID)
+        val experimentalTurbo = scannerProfileId == "FAST_TURBO_45"
         val scanWindowRaw = settings.getString(KEY_SCAN_WINDOW)
         val expectedOutputPath = settings.getString(CompilationJobContract.KEY_EXPECTED_OUTPUT_PATH).orEmpty()
         val expectedOutputFile = expectedOutputPath.takeIf { it.isNotBlank() }?.let(::File)
@@ -455,7 +456,7 @@ class CompilationWorker(
                     outputPath = verifiedOutput.file.absolutePath,
                     outputUri = verifiedOutput.uri,
                     displayName = displayName,
-                    confirmed = !provisionalPreview
+                    confirmed = !provisionalPreview && !experimentalTurbo
                 )
             }.onFailure { err ->
                 AppLog.w(
@@ -469,7 +470,7 @@ class CompilationWorker(
             val autoStatus = if (automation.options().autoSave) {
                 setProgressCompat(progress,"saving","Saving verified output to Movies",97,fallbackUsed,CompilationPipelineState.VERIFYING)
                 setForegroundCompat(progress,"saving","Saving verified output to Movies",97,fallbackUsed,CompilationPipelineState.VERIFYING)
-                val status = automation.finish(workId,sourceUri,verifiedOutput,format,!provisionalPreview,historyStore)
+                val status = automation.finish(workId,sourceUri,verifiedOutput,format,!provisionalPreview && !experimentalTurbo,historyStore)
                 jobStore.update(workId) { it.copy(state=terminalState, progressPercent=100,
                     progressMessage=status, stage="succeeded") }
                 status

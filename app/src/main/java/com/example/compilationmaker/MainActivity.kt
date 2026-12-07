@@ -429,6 +429,8 @@ class MainActivity : AppCompatActivity() {
         progressPercentText = binding.progressPercentText
         binding.selectButton.setOnClickListener { launchVideoPicker() }
         binding.menuButton.setOnClickListener(::showMenu)
+        binding.cleanupShortcut.setOnClickListener { openStorageCleanup() }
+        binding.updateShortcut.setOnClickListener { checkForUpdates(force = true) }
         binding.batchResultsButton.setOnClickListener { showBatchHistory() }
         setUpCompletionControls()
 
@@ -543,11 +545,14 @@ class MainActivity : AppCompatActivity() {
             checkpointProfiles.map { it.label },
         )
         val savedProfile = profilePrefs.getString("profile","FAST_REUSE")
-        scanSpeedSpinner.setSelection(checkpointProfiles.indexOfFirst { it.scannerProfileId == savedProfile }.coerceAtLeast(0), false)
+        val profileIndex = checkpointProfiles.indexOfFirst { it.scannerProfileId == savedProfile }.coerceAtLeast(0)
+        scanSpeedSpinner.setSelection(profileIndex, false)
+        binding.turboRiskHint.visibility = if (checkpointProfiles[profileIndex].scannerProfileId == "FAST_TURBO_45") View.VISIBLE else View.GONE
         scanSpeedSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 profilePrefs.edit().putString("profile",checkpointProfiles[position].scannerProfileId).apply()
+                binding.turboRiskHint.visibility = if (checkpointProfiles[position].scannerProfileId == "FAST_TURBO_45") View.VISIBLE else View.GONE
             }
         }
         transitionStyleSpinner.adapter = ArrayAdapter(
@@ -2459,7 +2464,8 @@ internal data class ScanProfile(
 
 internal fun compilationScanProfiles(): Array<ScanProfile> = arrayOf(
     ScanProfile("Fast 30s · ROI reuse", 30_000L, ScanMode.StableCheckpoint, "FAST_REUSE"),
-    ScanProfile("Fast 30s", 30_000L, ScanMode.StableCheckpoint, "FAST")
+    ScanProfile("Fast 30s", 30_000L, ScanMode.StableCheckpoint, "FAST"),
+    ScanProfile("Turbo 45s · Experimental", 45_000L, ScanMode.StableCheckpoint, "FAST_TURBO_45")
 )
 
 enum class ScanMode { StableCheckpoint, Experimental }
