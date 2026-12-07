@@ -106,7 +106,7 @@ class BatchScanRegressionTest {
                 onView(withId(R.id.cleanupShortcut)).check(matches(isDisplayed()))
                 onView(withId(R.id.updateShortcut)).check(matches(isDisplayed()))
                 onView(withId(R.id.menuButton)).perform(click())
-                onView(withText("Check for updates")).check(matches(isDisplayed()))
+                onView(withText("Change scan area")).check(matches(isDisplayed()))
                 androidx.test.espresso.Espresso.pressBack()
                 scenario.onActivity { activity ->
                     val spinner = activity.findViewById<android.widget.Spinner>(R.id.scanSpeedPicker)

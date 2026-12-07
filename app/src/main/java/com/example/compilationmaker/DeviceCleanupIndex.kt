@@ -156,6 +156,7 @@ internal class DeviceCleanupIndex(context: Context) {
         } }
         val last = CompilationJobStore(app).loadLastSuccess()
         if (last != null && last.state == CompilationPipelineState.SUCCEEDED &&
+            last.settings.checkpointIntervalMs != 45_000L &&
             recordedHistory.none { it.outputPath == last.outputPath && it.confirmed == false }) links += last.sourceUri to last.outputPath
         receipts.filter { it.confirmed && it.deletion != "deleted" }.forEach { links += it.source to it.outputPath }
         val excluded = (receipts.filter { !it.confirmed }.map { it.outputPath } +
