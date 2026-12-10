@@ -49,6 +49,13 @@ class MediaRetrieverFrameSampler(
         val sourceHeight = if (portraitRotation) metadata.encodedWidth else metadata.encodedHeight
         val width = targetWidthPx.coerceAtLeast(64)
         val height = max(1, (sourceHeight.toFloat() * width / sourceWidth).toInt())
+        if (indexed && exactPresentationTime && !codecDisabled && metadata.rotationDegrees == 0) {
+            try {
+                val decoder=codecSampler ?: PersistentCodecSampler(appContext,sourceUri).also { codecSampler=it }
+                decoder.frame(safeTimeMs,width,height)?.let { return@withContext it }
+            } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(failure:Exception) { codecDisabled=true;runCatching { codecSampler?.close() };codecSampler=null }
+        }
         val raw = runCatching {
             val option = if (keyframeOnly) {
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC
@@ -75,6 +82,8 @@ class MediaRetrieverFrameSampler(
     }
 
     private var indexed = false
+    private var codecSampler: PersistentCodecSampler? = null
+    private var codecDisabled = false
     private var persistentExtractor: MediaExtractor? = null
     override fun enableIndexedRefinement() { indexed = true }
 
@@ -109,6 +118,8 @@ class MediaRetrieverFrameSampler(
     }
 
     override fun close() {
+        runCatching { codecSampler?.close() }
+        codecSampler=null
         persistentExtractor?.release()
         persistentExtractor = null
         retriever.release()

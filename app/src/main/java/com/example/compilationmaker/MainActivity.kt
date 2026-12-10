@@ -433,6 +433,18 @@ class MainActivity : AppCompatActivity() {
         binding.menuButton.setOnClickListener(::showMenu)
         binding.cleanupShortcut.setOnClickListener { openStorageCleanup() }
         binding.updateShortcut.setOnClickListener { checkForUpdates(force = true) }
+        binding.stopCompilationButton.setOnClickListener {
+            AlertDialog.Builder(this).setTitle("Stop compilation?")
+                .setMessage("Stop the active compilation or entire batch, including queued videos. Completed outputs are kept.")
+                .setPositiveButton("Stop") { _,_ ->
+                    val manager=androidx.work.WorkManager.getInstance(this)
+                    val batch=activeBatch
+                    if(batch!=null) manager.cancelUniqueWork(batch.workName)
+                    else manager.cancelUniqueWork(compilationWorkName)
+                    binding.stopCompilationButton.isEnabled=false
+                    emitTransientStatus("Stopping compilation…")
+                }.setNegativeButton("Continue",null).show()
+        }
         binding.benchmarkButton.setOnClickListener { showBenchmarks() }
         binding.versionManagerButton.setOnClickListener { openVersionManager() }
         binding.hybridExportSwitch.isChecked = profilePrefs.getBoolean("hybridExport",false)
@@ -1811,6 +1823,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun setUiBusy(busy: Boolean) {
         runOnUiThread {
+            binding.stopCompilationButton.visibility = if(busy) View.VISIBLE else View.GONE
+            binding.stopCompilationButton.isEnabled = busy
             binding.selectButton.isEnabled = !busy
             binding.processButton.isEnabled = !busy && selectedVideoUri != null
             scanSpeedSpinner.isEnabled = !busy

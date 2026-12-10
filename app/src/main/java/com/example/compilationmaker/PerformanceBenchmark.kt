@@ -13,6 +13,8 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
         data.put("scanAndRefineMs",SystemClock.elapsedRealtime()-start)
         runCatching { if(!path.isNullOrBlank()) {
             val report=JSONObject(File(path).readText())
+            report.optJSONObject("metrics")?.let { data.put("scannerMetrics",it) }
+            report.optJSONArray("warnings")?.let { data.put("warnings",it) }
             for(key in listOf("wallClockScanMs","ocrCallCount","coarseSampleCount","acceptedTransitions","rejectedCandidates","fallbackUsed","videoDurationMs","effectiveProfileLabel","decodedFrameCount","reusedRoiCount")) if(report.has(key)) data.put(key,report.get(key))
         } }
     }
@@ -21,6 +23,7 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     fun exportFinished(bytes:Long){data.put("exportMs",SystemClock.elapsedRealtime()-exporting).put("outputBytes",bytes)}
     fun save(){
         data.put("totalMs",SystemClock.elapsedRealtime()-start).put("success",success)
+        if(android.os.Build.VERSION.SDK_INT>=29) data.put("thermalStatusAtEnd",(context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus)
         val dir=File(context.filesDir,"benchmarks").apply{mkdirs()}
         File(dir,"${System.currentTimeMillis()}-${id}.json").writeText(data.toString(2))
     }

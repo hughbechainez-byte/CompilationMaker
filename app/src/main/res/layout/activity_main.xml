@@ -12,6 +12,7 @@
             </LinearLayout>
             <Button android:id="@+id/selectButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Choose videos" android:layout_marginTop="20dp"/>
             <TextView android:id="@+id/selectedVideo" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="No videos selected" android:paddingTop="5dp" android:maxLines="3" android:ellipsize="end" android:textSize="14sp"/>
+            <Button android:id="@+id/stopCompilationButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Stop compilation / batch" android:textAllCaps="false" android:visibility="gone"/>
             <Button android:id="@+id/versionManagerButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Version manager" android:textAllCaps="false"/>
             <androidx.appcompat.widget.SwitchCompat android:id="@+id/hybridExportSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Hybrid smart trim · single clip prototype"/>
             <Button android:id="@+id/benchmarkButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Benchmark logs · Copy / Save" android:textAllCaps="false"/>
