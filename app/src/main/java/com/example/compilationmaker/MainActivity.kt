@@ -433,18 +433,7 @@ class MainActivity : AppCompatActivity() {
         binding.menuButton.setOnClickListener(::showMenu)
         binding.cleanupShortcut.setOnClickListener { openStorageCleanup() }
         binding.updateShortcut.setOnClickListener { checkForUpdates(force = true) }
-        binding.stopCompilationButton.setOnClickListener {
-            AlertDialog.Builder(this).setTitle("Stop compilation?")
-                .setMessage("Stop the active compilation or entire batch, including queued videos. Completed outputs are kept.")
-                .setPositiveButton("Stop") { _,_ ->
-                    val manager=androidx.work.WorkManager.getInstance(this)
-                    val batch=activeBatch
-                    if(batch!=null) manager.cancelUniqueWork(batch.workName)
-                    else manager.cancelUniqueWork(compilationWorkName)
-                    binding.stopCompilationButton.isEnabled=false
-                    emitTransientStatus("Stopping compilation…")
-                }.setNegativeButton("Continue",null).show()
-        }
+        binding.stopCompilationButton.setOnClickListener { confirmStopCompilation() }
         binding.benchmarkButton.setOnClickListener { showBenchmarks() }
         binding.versionManagerButton.setOnClickListener { openVersionManager() }
         binding.hybridExportSwitch.isChecked = profilePrefs.getBoolean("hybridExport",false)
@@ -1819,6 +1808,34 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return@withContext privateOut.absolutePath
+    }
+
+    private fun confirmStopCompilation() {
+        if (compilationStartInFlight) {
+            emitTransientStatus("Compilation is being queued. Stop is available once queued.")
+            return
+        }
+        val batch = activeBatch
+        val workId = compilationWorkId
+        if (batch == null && workId == null) {
+            emitTransientStatus("No active compilation to stop.")
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Stop compilation?")
+            .setMessage("Stop the active compilation or entire batch, including queued videos. Completed outputs are kept.")
+            .setPositiveButton("Stop") { _, _ ->
+                // Cancel only the specific work selected when the dialog opened.
+                if (batch != null && activeBatch?.id == batch.id) {
+                    workManager.cancelUniqueWork(batch.workName)
+                } else if (batch == null && workId != null && compilationWorkId == workId) {
+                    workManager.cancelWorkById(workId)
+                } else {
+                    emitTransientStatus("The selected compilation is no longer active.")
+                    return@setPositiveButton
+                }
+                binding.stopCompilationButton.isEnabled = false
+                emitTransientStatus("Stopping compilation…")
+            }.setNegativeButton("Continue", null).show()
     }
 
     private fun setUiBusy(busy: Boolean) {
