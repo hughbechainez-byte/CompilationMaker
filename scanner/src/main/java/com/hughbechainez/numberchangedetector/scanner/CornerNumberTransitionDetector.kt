@@ -54,6 +54,12 @@ class CornerNumberTransitionDetector(
         val ocrInferences = AtomicInteger(0)
         val reusedCrops = AtomicInteger(0)
         val coarseOverlays = CoarseOverlayCache()
+        val telemetry=java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.atomic.AtomicLong>()
+        fun count(key:String,value:Long=1L) { telemetry.computeIfAbsent(key) { java.util.concurrent.atomic.AtomicLong() }.addAndGet(value) }
+        fun now()=android.os.SystemClock.elapsedRealtime()
+        count("requestedParallelLanes",request.maxParallelRefinements.toLong())
+        count("coarseWidthPx",request.targetFrameWidthPx.toLong())
+        count("fallbackWidthPx",request.fallbackFrameWidthPx.toLong())
         val turbo45 = request.profile in setOf(ScanProfile.FAST_TURBO_45,ScanProfile.HYPER_15,ScanProfile.HYPER_10)
         val reusePixels = request.profile == ScanProfile.FAST_REUSE || turbo45
         val roi = request.roi.normalized()
@@ -102,6 +108,7 @@ class CornerNumberTransitionDetector(
                                 actualFramePtsMs = cached.actualFramePtsMs
                             )
                         )
+                        count("timestampCacheHits")
                         return cached
                     }
 
@@ -113,12 +120,14 @@ class CornerNumberTransitionDetector(
                             requestedTimeMs = safeTime
                         )
                     )
+                    val decodeStarted=now()
+                    count(if(exactPresentationTime) "exactFrameRequests" else "coarseFrameRequests")
                     val frame = lane.sampler.frameAt(
                         safeTime,
                         lane.targetFrameWidthPx,
                         exactPresentationTime,
                         keyframeOnly = request.useKeyframeCoarseSeeking && !exactPresentationTime
-                    )
+                    ).also { count("frameFetchWorkMs",now()-decodeStarted) }
                         ?: return DigitEvidence(
                             requestedTimeMs = safeTime,
                             actualFramePtsMs = null,
@@ -137,8 +146,12 @@ class CornerNumberTransitionDetector(
                                     requestedTimeMs = safeTime
                                 )
                             )
+                            count("missingFrames")
                             cache[safeTime] = it
                         }
+                    count(if(frame.provider=="mediaCodec") "mediaCodecFrames" else "retrieverFrames")
+                    if(frame.codecAttempted) count("mediaCodecAttempts")
+                    if(frame.codecAttempted && frame.provider!="mediaCodec") count("mediaCodecFallbackFrames")
                     decodedFrames.incrementAndGet()
                     emitCore(
                         CoreActivityEvent(
@@ -159,7 +172,9 @@ class CornerNumberTransitionDetector(
                                 actualFramePtsMs = frame.presentationTimeMs
                             )
                         )
+                        val cropStarted=now()
                         val cropped = crop(frame.bitmap, roi)
+                        count("cropWorkMs",now()-cropStarted)
                         try {
                             val shape = if (reusePixels && !exactPresentationTime) coarseOverlays.shape(cropped) else null
                             if (reusePixels) {
@@ -176,7 +191,9 @@ class CornerNumberTransitionDetector(
                                     ).also { cache[safeTime] = it }
                                 }
                             }
+                            val prepareStarted=now()
                             val prepared = prepareForOcr(cropped)
+                            count("preprocessWorkMs",now()-prepareStarted)
                             try {
                                 emitCore(
                                     CoreActivityEvent(
@@ -197,7 +214,10 @@ class CornerNumberTransitionDetector(
                                     )
                                 )
                                 val inferenceCountBefore = lane.recognizer.inferenceCount
+                                val inferenceStarted=now()
                                 val recognition = lane.recognizer.recognize(prepared, aggressive)
+                                count("ocrWorkMs",now()-inferenceStarted)
+                                count("ocrStatus_"+recognition.status.name)
                                 ocrInferences.addAndGet((lane.recognizer.inferenceCount - inferenceCountBefore).coerceAtLeast(0))
                                 emitCore(
                                     CoreActivityEvent(
@@ -249,7 +269,10 @@ class CornerNumberTransitionDetector(
                     label: String,
                     lane: RecognitionLane = primaryLane
                 ): List<StatePoint> {
+                    val coarseStarted=now()
                     val times = generateCheckpointTimestamps(metadata.durationMs, intervalMs)
+                    count("coarsePasses")
+                    count("coarseScheduledSamples",times.size.toLong())
                     if (times.isEmpty()) return emptyList()
                     val laneCount = request.maxParallelRefinements.coerceIn(1, min(3, times.size))
                     val lanes = ArrayList<RecognitionLane>(laneCount).apply {
@@ -296,6 +319,7 @@ class CornerNumberTransitionDetector(
                         ordered
                     } finally {
                         lanes.filter { it !== lane }.forEach(RecognitionLane::close)
+                        count("coarseWallMs",now()-coarseStarted)
                     }
                 }
 
@@ -305,6 +329,9 @@ class CornerNumberTransitionDetector(
                     progressSpan: Int,
                     baseLane: RecognitionLane = primaryLane
                 ): Pair<List<TransitionMark>, List<TransitionBracket>> {
+                    val refinementStarted=now()
+                    count("refinementPasses")
+                    count("refinementScheduledBrackets",brackets.size.toLong())
                     val confirmed = ArrayList<TransitionMark>()
                     val failed = ArrayList<TransitionBracket>()
 
@@ -368,6 +395,7 @@ class CornerNumberTransitionDetector(
                         }
                     } finally {
                         lanes.filter { it !== baseLane }.forEach(RecognitionLane::close)
+                        count("refinementWallMs",now()-refinementStarted)
                     }
                     outcomes.forEach { (index, mark) ->
                         val bracket = brackets[index]
@@ -384,6 +412,8 @@ class CornerNumberTransitionDetector(
                 }
 
                 suspend fun standardFastFallback(reason: String): Triple<List<StatePoint>, List<TransitionBracket>, List<TransitionMark>> {
+                    val fallbackStarted=now()
+                    count("fullFallbackPasses")
                     warnings += if (turbo45) "Turbo 45s fell back to the proven 30-second scan: $reason"
                         else "Monotonic turbo fell back to the proven 30-second scan: $reason"
                     emitCore(
@@ -432,6 +462,7 @@ class CornerNumberTransitionDetector(
                         Triple(fallbackTimeline, fallbackBrackets, fallbackMarks)
                     } finally {
                         fallbackLane.close()
+                        count("fullFallbackWallMs",now()-fallbackStarted)
                     }
                 }
 
@@ -569,7 +600,8 @@ class CornerNumberTransitionDetector(
                     candidateCount = finalBrackets.size,
                     confirmedTransitionCount = marks.size,
                     videoToWallSpeed = if (wallMs > 0L) metadata.durationMs.toFloat() / wallMs else 0f,
-                    reusedRoiCount = reusedCrops.get()
+                    reusedRoiCount = reusedCrops.get(),
+                    diagnosticMetrics = telemetry.mapValues { it.value.get() }
                 )
                 onProgress(DetectionProgress("completed", "Found ${marks.size} transitions", 100))
                 return TransitionDetectionResult(

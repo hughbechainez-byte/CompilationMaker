@@ -66,7 +66,7 @@ internal class PersistentCodecSampler(context:Context,uri:Uri):AutoCloseable {
                                 val b=((298*yy+516*u+128) shr 8).coerceIn(0,255)
                                 pixels[y*width+x]=(255 shl 24) or (r shl 16) or (g shl 8) or b
                             }
-                            return FrameSample(ms,info.presentationTimeUs/1000,Bitmap.createBitmap(pixels,width,height,Bitmap.Config.ARGB_8888))
+                            return FrameSample(ms,info.presentationTimeUs/1000,Bitmap.createBitmap(pixels,width,height,Bitmap.Config.ARGB_8888),provider="mediaCodec",codecAttempted=true)
                         }
                     }
                     if(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM !=0) return null

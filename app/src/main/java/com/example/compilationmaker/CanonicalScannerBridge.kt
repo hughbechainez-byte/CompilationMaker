@@ -256,6 +256,7 @@ internal fun canonicalReportJson(
         put("decodedFrameCount", result.metrics.decodedFrameCount)
         put("ocrInferenceCount", result.metrics.ocrInferenceCount)
         put("reusedRoiCount", result.metrics.reusedRoiCount)
+        put("diagnostics",JSONObject(result.metrics.diagnosticMetrics))
         put("candidateCount", result.metrics.candidateCount)
         put("confirmedTransitionCount", result.metrics.confirmedTransitionCount)
         put("acceptedTransitions", result.transitions.size)

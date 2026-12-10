@@ -224,6 +224,7 @@ class CompilationWorker(
 
         val benchmark = PerformanceBenchmark(applicationContext,workId,scannerProfileId.orEmpty(),indexedRefinement,fastExport)
         return@withContext try {
+            benchmark.configure(sourceUri,checkpointIntervalMs,hybridExport,quality.name,format.name,transitionStyle.name,scanWindowRaw,alreadyForeground,refinementLimit,settings.getString(BatchQueue.KEY_BATCH_ID))
             var scanResult = runScanWithMode(
                 workId = workId,
                 refinementLimit = refinementLimit,
@@ -307,6 +308,7 @@ class CompilationWorker(
             }
 
             val windows = scanResult.segments
+            benchmark.plan(windows,scanResult.candidateCount,scanResult.confirmedTransitionCount,scanResult.provisionalTransitionCount,scanResult.rejectedTransitionCount,fallbackUsed)
             AppLog.i(applicationContext,"CompilationWorker",
                 "[clip plan] candidates=${scanResult.candidateCount} confirmed=${scanResult.confirmedTransitionCount} " +
                 "timestamps=${scanResult.candidateTimestampsMs} windows=$windows")
@@ -331,6 +333,7 @@ class CompilationWorker(
                 }
                 jobStore.updateState(workId, terminalState, decision.stage?.name?.lowercase() ?: "finalizing", message, 100)
                 val noResults = decision.kind == PipelineTerminalKind.NO_RESULTS
+                benchmark.terminal(if(noResults) "no_results" else "failed","clip_plan")
                 jobStore.update(workId) { record ->
                     record.copy(
                         candidateCount = scanResult.candidateCount,
@@ -371,7 +374,8 @@ class CompilationWorker(
                 transitionStyle = transitionStyle,
                 outputFile = expectedOutputFile,
                 fastExport = fastExport,
-                hybridExport = hybridExport
+                hybridExport = hybridExport,
+                exportTelemetry = benchmark::exportEvent
             ) { message, percent ->
                 val exportPercent = percent.coerceIn(55, 95)
                 setProgressCompat(progress, "export", message, exportPercent, fallbackUsed)
@@ -379,12 +383,14 @@ class CompilationWorker(
                 if (!isActive) throw CancellationException("Job cancelled")
             }
             }
-            benchmark.exportFinished(renderedOutput.file.length())
+            benchmark.exportFinished(renderedOutput)
             outputForCleanup = renderedOutput.file
 
             setProgressCompat(progress, "verify", "Verifying compilation output", 96, fallbackUsed)
             setForegroundCompat(progress, "verify", "Verifying compilation output", 96, fallbackUsed)
+            benchmark.verificationStarted()
             val verifiedOutput = engine.verifyCompilationOutput(renderedOutput.file)
+            benchmark.verificationFinished(verifiedOutput)
             AppLog.i(applicationContext,"CompilationWorker",
                 "[verify] output=${verifiedOutput.uri} bytes=${verifiedOutput.sizeBytes} durationMs=${verifiedOutput.durationMs}")
             val evidence = OutputVerificationEvidence(
@@ -478,6 +484,7 @@ class CompilationWorker(
                 )
             }
 
+            benchmark.savingStarted()
             val autoStatus = if (automation.options().autoSave) {
                 setProgressCompat(progress,"saving","Saving verified output to Movies",97,fallbackUsed,CompilationPipelineState.VERIFYING)
                 setForegroundCompat(progress,"saving","Saving verified output to Movies",97,fallbackUsed,CompilationPipelineState.VERIFYING)
@@ -494,10 +501,13 @@ class CompilationWorker(
                 "[worker] returning success terminalKind=${decision.kind.name} confirmed=${scanResult.confirmedTransitionCount} " +
                     "provisional=${scanResult.provisionalTransitionCount} thread=${Thread.currentThread().name}"
             )
+            benchmark.savingFinished(autoStatus)
+            benchmark.terminal(terminalState.name,"completed")
             benchmark.success = true
             Result.success(resultBuilder.putAll(result)
                 .putString(CompletionAutomation.KEY_COMPLETION_STATUS,autoStatus).build())
         } catch (cancelled: CancellationException) {
+            benchmark.terminal("cancelled",jobStore.load()?.takeIf { it.workId == workId }?.stage,cancelled)
             outputForCleanup?.takeIf { it.exists() }?.let { partial ->
                 runCatching {
                     check(partial.delete()) { "Unable to delete partial output ${partial.absolutePath}" }
@@ -512,6 +522,7 @@ class CompilationWorker(
             propagateWorkerCancellation(cancelled)
         } catch (e: Exception) {
             val persistedStage = jobStore.load()?.takeIf { it.workId == workId }?.stage.orEmpty().ifBlank { "finalizing" }
+            benchmark.terminal("failed",persistedStage,e)
             val policyStage = when {
                 "verify" in persistedStage -> PipelineTerminalStage.VERIFYING
                 "export" in persistedStage || "mux" in persistedStage -> PipelineTerminalStage.EXPORTING

@@ -34,6 +34,7 @@ internal class Media3CompilationExporter(context: Context) {
         output: File,
         streamCopy: Boolean = false,
         hybrid: Boolean = false,
+        telemetry: (org.json.JSONObject) -> Unit = {},
         progress: (message: String, percent: Int) -> Unit
     ) {
         require(segments.isNotEmpty()) { "No segments to export" }
@@ -45,6 +46,12 @@ internal class Media3CompilationExporter(context: Context) {
             throw IllegalStateException("Unable to replace existing output ${output.absolutePath}")
         }
 
+        val mode=if(hybrid) "hybrid" else if(streamCopy) "stream_copy" else "exact"
+        val started=android.os.SystemClock.elapsedRealtime()
+        fun event(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
+            runCatching { telemetry(extra.put("mode",mode).put("event",kind).put("elapsedMs",android.os.SystemClock.elapsedRealtime()-started)) }
+        }
+        event("started")
         suspendCancellableCoroutine { continuation ->
             val handler = Handler(Looper.getMainLooper())
             var transformer: Transformer? = null
@@ -56,6 +63,7 @@ internal class Media3CompilationExporter(context: Context) {
             }
 
             fun finishWithFailure(failure: Throwable, cancelTransformer: Boolean) {
+                event("failure",org.json.JSONObject().put("errorType",failure.javaClass.simpleName))
                 stopProgressTicker()
                 val activeTransformer = transformer
                 transformer = null
@@ -68,6 +76,7 @@ internal class Media3CompilationExporter(context: Context) {
             }
 
             continuation.invokeOnCancellation {
+                event("cancelled")
                 handler.post {
                     stopProgressTicker()
                     val activeTransformer = transformer
@@ -104,7 +113,14 @@ internal class Media3CompilationExporter(context: Context) {
                             transformer = null
                             if (!continuation.isActive) return
                             try {
-                                progress("Media3 exact-boundary export complete", 95)
+                                val details=org.json.JSONObject()
+                                // Read available public Media3 fields across library versions; absent fields remain absent.
+                                for(name in listOf("durationMs","fileSizeBytes","videoFrameCount","averageVideoBitrate","averageAudioBitrate","videoEncoderName","audioEncoderName","videoMimeType","audioMimeType","videoConversionProcess","audioConversionProcess","optimizationResult","width","height","channelCount","sampleRate")) runCatching {
+                                    val value=exportResult.javaClass.getField(name).get(exportResult)
+                                    if(value!=null) details.put(name,value)
+                                }
+                                event("completed",details)
+                                progress("Media3 export complete", 95)
                                 continuation.resume(Unit)
                             } catch (failure: Throwable) {
                                 continuation.resumeWithException(failure)

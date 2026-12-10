@@ -113,7 +113,8 @@ data class ScanMetrics(
     val candidateCount: Int,
     val confirmedTransitionCount: Int,
     val videoToWallSpeed: Float,
-    val reusedRoiCount: Int = 0
+    val reusedRoiCount: Int = 0,
+    val diagnosticMetrics: Map<String,Long> = emptyMap()
 )
 
 data class TransitionDetectionRequest(
@@ -163,7 +164,9 @@ data class CoreActivityEvent(
 data class FrameSample(
     val requestedTimeMs: Long,
     val presentationTimeMs: Long?,
-    val bitmap: Bitmap
+    val bitmap: Bitmap,
+    val provider: String = "retriever",
+    val codecAttempted: Boolean = false
 ) : AutoCloseable {
     override fun close() {
         if (!bitmap.isRecycled) bitmap.recycle()

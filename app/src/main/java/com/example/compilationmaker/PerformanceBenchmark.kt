@@ -1,30 +1,178 @@
 package com.example.compilationmaker
+
+import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Debug
+import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
+import android.provider.OpenableColumns
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Best-effort diagnostic telemetry; never changes scan or export decisions. */
 internal class PerformanceBenchmark(private val context: Context,private val id: String,profile: String,indexed: Boolean,fast: Boolean) {
     private val start=SystemClock.elapsedRealtime()
-    private val data=JSONObject().put("version",BuildConfig.VERSION_NAME).put("profile",profile).put("indexedRefinement",indexed).put("fastExportRequested",fast).put("startedAt",System.currentTimeMillis())
+    private val cpuStart=Process.getElapsedCpuTime()
+    private val data=JSONObject().put("benchmarkSchema",2).put("version",BuildConfig.VERSION_NAME).put("profile",profile).put("indexedRefinement",indexed).put("fastExportRequested",fast).put("startedAt",System.currentTimeMillis())
+    private val attempts=JSONArray()
+    private val snapshots=JSONArray()
+    private val activeAtStart=active.incrementAndGet()
     private var queued=0L
     private var exporting=0L
+    private var verifyStarted=0L
+    private var saveStarted=0L
+    private var saved=false
     var success=false
-    fun scanFinished(path: String?) {
-        data.put("scanAndRefineMs",SystemClock.elapsedRealtime()-start)
-        runCatching { if(!path.isNullOrBlank()) {
+    init {
+        safely {
+            data.put("device",JSONObject().put("manufacturer",Build.MANUFACTURER).put("model",Build.MODEL)
+                .put("androidApi",Build.VERSION.SDK_INT).put("androidRelease",Build.VERSION.RELEASE)
+                .put("cpuCores",Runtime.getRuntime().availableProcessors()).put("abi",Build.SUPPORTED_ABIS.firstOrNull())
+                .put("heapLimitBytes",Runtime.getRuntime().maxMemory()))
+            snapshot("start")
+        }
+    }
+    private inline fun safely(block:()->Unit){runCatching(block)}
+    private fun snapshot(stage:String)=safely {
+        val memory=ActivityManager.MemoryInfo()
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+        val power=context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val battery=context.registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val runtime=Runtime.getRuntime()
+        snapshots.put(JSONObject().put("stage",stage).put("elapsedMs",SystemClock.elapsedRealtime()-start)
+            .put("activeCompilationJobs",active.get()).put("processCpuMsSinceStart",Process.getElapsedCpuTime()-cpuStart)
+            .put("availableSystemMemoryBytes",memory.availMem).put("totalSystemMemoryBytes",memory.totalMem)
+            .put("lowMemory",memory.lowMemory).put("javaHeapUsedBytes",runtime.totalMemory()-runtime.freeMemory())
+            .put("nativeHeapAllocatedBytes",Debug.getNativeHeapAllocatedSize()).put("freeAppStorageBytes",context.filesDir.usableSpace)
+            .put("powerSaveMode",power.isPowerSaveMode).put("screenInteractive",power.isInteractive)
+            .put("thermalStatus",if(Build.VERSION.SDK_INT>=29) power.currentThermalStatus else JSONObject.NULL)
+            .put("batteryTemperatureTenthsC",battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,-1))
+            .put("batteryLevel",battery?.getIntExtra(BatteryManager.EXTRA_LEVEL,-1))
+            .put("batteryScale",battery?.getIntExtra(BatteryManager.EXTRA_SCALE,-1))
+            .put("chargingSource",battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)))
+    }
+    private fun media(uri:Uri,bytes:Long?):JSONObject {
+        val result=JSONObject()
+        safely { if(bytes!=null && bytes>=0) result.put("bytes",bytes) }
+        safely {
+            val r=MediaMetadataRetriever()
+            try {
+                r.setDataSource(context,uri)
+                val keys=mapOf("durationMs" to MediaMetadataRetriever.METADATA_KEY_DURATION,"width" to MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
+                    "height" to MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,"rotation" to MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION,
+                    "reportedBitrateBps" to MediaMetadataRetriever.METADATA_KEY_BITRATE,"frameRate" to MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE,
+                    "videoFrameCount" to MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                for((name,key) in keys) r.extractMetadata(key)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { result.put(name,it) }
+                val duration=result.optDouble("durationMs",0.0)
+                if(bytes!=null && bytes>0 && duration>0) result.put("averageContainerBitrateBps",bytes*8000.0/duration)
+                result.put("mime",r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE))
+            } finally { r.release() }
+        }
+        safely {
+            val extractor=android.media.MediaExtractor()
+            try {
+                extractor.setDataSource(context,uri,null)
+                val tracks=JSONArray()
+                for(i in 0 until extractor.trackCount) {
+                    val format=extractor.getTrackFormat(i)
+                    val track=JSONObject().put("mime",format.getString(android.media.MediaFormat.KEY_MIME))
+                    for(key in listOf("width","height","frame-rate","bitrate","sample-rate","channel-count","profile","level","color-standard","color-range","color-transfer")) {
+                        if(format.containsKey(key)) runCatching { track.put(key,format.getInteger(key)) }
+                    }
+                    tracks.put(track)
+                }
+                result.put("tracks",tracks)
+            } finally { extractor.release() }
+        }
+        return result
+    }
+    fun configure(source:Uri,interval:Long,hybrid:Boolean,quality:String,format:String,style:String,roi:String?,batch:Boolean,refinementLimit:Int?,batchId:String?)=safely {
+        data.put("checkpointIntervalMs",interval).put("hybridExportRequested",hybrid).put("quality",quality).put("format",format)
+            .put("transitionStyle",style).put("batch",batch).put("batchId",batchId).put("refinementLaneLimit",refinementLimit)
+            .put("activeJobsAtStart",activeAtStart).put("roiSettings",roi)
+        var bytes:Long?=null
+        var modified:Long?=null
+        runCatching {
+            context.contentResolver.query(source,null,null,null,null)?.use { cursor ->
+                if(cursor.moveToFirst()) {
+                    val size=cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if(size>=0 && !cursor.isNull(size)) bytes=cursor.getLong(size)
+                    val date=cursor.getColumnIndex("date_modified")
+                    if(date>=0 && !cursor.isNull(date)) modified=cursor.getLong(date)
+                }
+            }
+        }
+        // Correlation token, not a content checksum. No source filename, URI or path in reports.
+        val token=MessageDigest.getInstance("SHA-256").digest("$source|$bytes|$modified".toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
+        data.put("sourceCorrelationId",token).put("source",media(source,bytes))
+        data.put("preScanTelemetryMs",SystemClock.elapsedRealtime()-start)
+    }
+    fun scanFinished(path: String?)=safely {
+        data.put("scanAndRefineMs",SystemClock.elapsedRealtime()-start-data.optLong("preScanTelemetryMs"))
+        if(!path.isNullOrBlank()) {
             val report=JSONObject(File(path).readText())
-            report.optJSONObject("metrics")?.let { data.put("scannerMetrics",it) }
-            report.optJSONArray("warnings")?.let { data.put("warnings",it) }
-            for(key in listOf("wallClockScanMs","ocrCallCount","coarseSampleCount","acceptedTransitions","rejectedCandidates","fallbackUsed","videoDurationMs","effectiveProfileLabel","decodedFrameCount","reusedRoiCount")) if(report.has(key)) data.put(key,report.get(key))
-        } }
+            for(key in listOf("metrics","warnings","wallClockScanMs","ocrCallCount","coarseSampleCount","acceptedTransitions","rejectedCandidates","fallbackUsed","videoDurationMs","effectiveProfileLabel","decodedFrameCount","reusedRoiCount","requestedCheckpointIntervalMs","effectiveCheckpointIntervalMs","scannerVersion")) if(report.has(key)) data.put(if(key=="metrics") "scannerMetrics" else key,report.get(key))
+        }
+        snapshot("scanFinished")
     }
-    fun exportQueued(){queued=SystemClock.elapsedRealtime()}
-    fun exportStarted(){exporting=SystemClock.elapsedRealtime();data.put("exportQueueMs",exporting-queued)}
-    fun exportFinished(bytes:Long){data.put("exportMs",SystemClock.elapsedRealtime()-exporting).put("outputBytes",bytes)}
+    fun plan(windows:List<SegmentWindow>,candidates:Int,confirmed:Int,provisional:Int,rejected:Int,fallback:Boolean)=safely {
+        val duration=windows.sumOf { it.endMs-it.startMs }
+        data.put("clipCount",windows.size).put("plannedOutputDurationMs",duration)
+            .put("candidateCount",candidates).put("confirmedTransitions",confirmed).put("provisionalTransitions",provisional)
+            .put("rejectedTransitions",rejected).put("fallbackUsed",fallback)
+            .put("clipWindows",JSONArray().apply { windows.forEach { put(JSONObject().put("startMs",it.startMs).put("endMs",it.endMs)) } })
+    }
+    fun exportQueued(){queued=SystemClock.elapsedRealtime();snapshot("exportQueued")}
+    fun exportStarted(){exporting=SystemClock.elapsedRealtime();safely { data.put("exportQueueMs",exporting-queued) };snapshot("exportStarted")}
+    fun exportEvent(event:JSONObject)=safely { attempts.put(event) }
+    fun exportFinished(output:VerifiedCompilationOutput)=safely {
+        data.put("exportMs",SystemClock.elapsedRealtime()-exporting).put("outputBytes",output.sizeBytes)
+            .put("outputDurationMs",output.durationMs)
+            .put("outputDurationDeltaMs",output.durationMs-data.optLong("plannedOutputDurationMs"))
+        snapshot("exportFinished")
+    }
+    fun verificationStarted(){verifyStarted=SystemClock.elapsedRealtime()}
+    fun verificationFinished(output:VerifiedCompilationOutput)=safely {
+        data.put("verificationMs",SystemClock.elapsedRealtime()-verifyStarted)
+        val begun=SystemClock.elapsedRealtime()
+        data.put("output",media(Uri.fromFile(output.file),output.sizeBytes))
+        data.put("outputMetadataTelemetryMs",SystemClock.elapsedRealtime()-begun)
+        snapshot("verified")
+    }
+    fun savingStarted(){saveStarted=SystemClock.elapsedRealtime()}
+    fun savingFinished(status:String)=safely { data.put("completionAutomationMs",SystemClock.elapsedRealtime()-saveStarted).put("completionStatus",status) }
+    fun terminal(outcome:String,stage:String?=null,error:Throwable?=null)=safely {
+        data.put("outcome",outcome).put("terminalStage",stage).put("errorType",error?.javaClass?.simpleName)
+    }
     fun save(){
-        data.put("totalMs",SystemClock.elapsedRealtime()-start).put("success",success)
-        if(android.os.Build.VERSION.SDK_INT>=29) data.put("thermalStatusAtEnd",(context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus)
-        val dir=File(context.filesDir,"benchmarks").apply{mkdirs()}
-        File(dir,"${System.currentTimeMillis()}-${id}.json").writeText(data.toString(2))
+        if(saved)return
+        saved=true
+        val elapsed=SystemClock.elapsedRealtime()-start
+        try {
+            safely {
+                snapshot("end")
+                data.put("totalMs",elapsed).put("success",success).put("finishedAt",System.currentTimeMillis())
+                    .put("processCpuMs",Process.getElapsedCpuTime()-cpuStart).put("exportAttempts",attempts).put("resourceSnapshots",snapshots)
+                val duration=data.optLong("videoDurationMs")
+                val scan=data.optLong("scanAndRefineMs")
+                if(duration>0 && scan>0) data.put("scanThroughput",duration.toDouble()/scan)
+                if(duration>0 && elapsed>0) data.put("endToEndThroughput",duration.toDouble()/elapsed)
+                val dir=File(context.filesDir,"benchmarks").apply{mkdirs()}
+                val target=File(dir,"${System.currentTimeMillis()}-${id}.json")
+                val temp=File(dir,".${target.name}.tmp")
+                temp.writeText(data.toString(2));check(temp.renameTo(target))
+            }
+        } finally { active.decrementAndGet() }
     }
+    companion object { private val active=AtomicInteger() }
 }

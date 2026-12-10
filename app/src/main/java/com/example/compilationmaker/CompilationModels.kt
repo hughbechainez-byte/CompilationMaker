@@ -67,6 +67,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
         outputFile: File? = null,
         fastExport: Boolean = false,
         hybridExport: Boolean = false,
+        exportTelemetry: (org.json.JSONObject) -> Unit = {},
         progress: (String, Int) -> Unit
     ): VerifiedCompilationOutput = withContext(Dispatchers.IO) {
         val safeFormat = if (format == ExportFormat.Webm) ExportFormat.Mp4 else format
@@ -92,23 +93,23 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
 
         if (hybridExport && exactSegments.size == 1) {
             try {
-                Media3CompilationExporter(context).export(sourceUri,exactSegments,output,hybrid=true,progress=progress)
+                Media3CompilationExporter(context).export(sourceUri,exactSegments,output,hybrid=true,telemetry=exportTelemetry,progress=progress)
                 val candidate=verifyCompilationOutput(output)
                 check(kotlin.math.abs(candidate.durationMs-expectedDurationMs)<=2_000L)
                 return@withContext candidate
             } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch(failure:Exception) { progress("Hybrid trim unavailable; using exact export",57) }
-        } else if(hybridExport) progress("Hybrid trim supports one clip; using exact export",57)
+            catch(failure:Exception) { exportTelemetry(org.json.JSONObject().put("mode","hybrid").put("event","fallback").put("errorType",failure.javaClass.simpleName)); progress("Hybrid trim unavailable; using exact export",57) }
+        } else if(hybridExport) { exportTelemetry(org.json.JSONObject().put("mode","hybrid").put("event","skipped_multi_clip")); progress("Hybrid trim supports one clip; using exact export",57) }
         if (fastExport) {
             try {
-                Media3CompilationExporter(context).export(sourceUri,exactSegments,output,streamCopy=true,progress=progress)
+                Media3CompilationExporter(context).export(sourceUri,exactSegments,output,streamCopy=true,telemetry=exportTelemetry,progress=progress)
                 val candidate = verifyCompilationOutput(output)
                 check(kotlin.math.abs(candidate.durationMs-expectedDurationMs)<=2_000L) { "Stream copy duration mismatch" }
                 return@withContext candidate
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { progress("Stream copy unavailable; falling back to exact export",57) }
+            catch (failure: Exception) { exportTelemetry(org.json.JSONObject().put("mode","stream_copy").put("event","fallback").put("errorType",failure.javaClass.simpleName)); progress("Stream copy unavailable; falling back to exact export",57) }
         }
-        Media3CompilationExporter(context).export(sourceUri, exactSegments, output) { message, percent ->
+        Media3CompilationExporter(context).export(sourceUri, exactSegments, output, telemetry=exportTelemetry) { message, percent ->
             progress(message, percent)
         }
 

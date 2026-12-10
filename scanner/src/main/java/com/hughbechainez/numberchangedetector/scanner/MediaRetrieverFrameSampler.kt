@@ -49,7 +49,8 @@ class MediaRetrieverFrameSampler(
         val sourceHeight = if (portraitRotation) metadata.encodedWidth else metadata.encodedHeight
         val width = targetWidthPx.coerceAtLeast(64)
         val height = max(1, (sourceHeight.toFloat() * width / sourceWidth).toInt())
-        if (indexed && exactPresentationTime && !codecDisabled && metadata.rotationDegrees == 0) {
+        val tryCodec=indexed && exactPresentationTime && !codecDisabled && metadata.rotationDegrees == 0
+        if (tryCodec) {
             try {
                 val decoder=codecSampler ?: PersistentCodecSampler(appContext,sourceUri).also { codecSampler=it }
                 decoder.frame(safeTimeMs,width,height)?.let { return@withContext it }
@@ -77,7 +78,8 @@ class MediaRetrieverFrameSampler(
         FrameSample(
             requestedTimeMs = safeTimeMs,
             presentationTimeMs = safeTimeMs.takeIf { exactPresentationTime },
-            bitmap = raw
+            bitmap = raw,
+            codecAttempted = tryCodec
         )
     }
 
