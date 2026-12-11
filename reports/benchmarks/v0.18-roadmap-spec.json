@@ -1,11 +1,13 @@
 {
-  "specVersion": 1,
+  "specVersion": 2,
   "author": "grok",
   "baseCommit": "9766a9a",
   "baseVersion": "0.17.50",
   "branch": "perf/scan-refine-export",
   "sprint1a": "done",
+  "sprint2a": "done",
   "benchmarkSchema": 2,
+  "versionCadence": ["0.17.51", "0.17.60", "0.17.70", "0.17.80", "0.17.90", "0.18.0"],
   "accuracyLocks": {
     "clipWindowMs": [-10000, 30000],
     "durationToleranceMs": 2000,
@@ -22,43 +24,52 @@
     {
       "version": "0.17.51",
       "title": "Decoder and ROI hot path",
-      "status": "specified",
+      "status": "accepted",
+      "commit": "124b328244031eac54bb88481da52fb59b5bd5e0",
       "forwardReuseMaxDeltaUs": 2500000,
       "ptsMatchToleranceUs": 999,
       "codecDisableAfterConsecutiveExceptions": 3,
-      "frameDeadlineMs": 2500,
-      "newDiagnosticKeys": ["codecForwardReuses", "codecSeekFlushes", "codecPtsMisses", "codecHardFailures", "codecRoiPixels"],
+      "frameDeadlineMs": 2500
+    },
+    {
+      "version": "0.17.60",
+      "title": "Pre-OCR luma gate, forward neighborhood, zero-copy OCR",
+      "status": "specified",
+      "codexMayStart": false,
+      "startWhen": "v0.17.51 is published and live in-app, and Section 5.4 is checked in",
+      "preOcrLumaEdge": 16,
+      "preOcrMeanAbsDeltaMaxExclusive": 4,
+      "preOcrAppliesToExactPts": false,
+      "preOcrReference": "last coarse frame that actually called ML Kit, per lane",
+      "binaryContinueWhen": "open count > 15 AND time span > 2500 ms",
+      "forwardFill": "[low - 6, high + 8] ascending, then cache-only lower bound",
+      "confirmationFunction": "findFirstPersistentTargetIndex unchanged",
+      "indexedRefinementForcedOn": ["FAST", "FAST_REUSE", "FAST_TURBO_45", "HYPER_15", "HYPER_10"],
+      "newDiagnosticKeys": ["preOcrGateSkips", "refinementBinaryProbes", "refinementForwardFills"],
       "files": [
-        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/PersistentCodecSampler.kt",
-        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/MediaRetrieverFrameSampler.kt",
         "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/CornerNumberTransitionDetector.kt",
-        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/Models.kt",
-        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/CodecFramePlanner.kt"
+        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/MlKitDigitRecognizer.kt",
+        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/RefinementSchedule.kt",
+        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/PreOcrGate.kt",
+        "app/src/main/java/com/example/compilationmaker/CanonicalScannerBridge.kt"
       ]
     },
     {
-      "version": "0.17.52",
-      "title": "Pre-OCR luma gate and forward refinement",
-      "status": "specified",
-      "preOcrLumaEdge": 16,
-      "preOcrMeanAbsDeltaMax": 4,
-      "preOcrAppliesToExactPts": false
-    },
-    {
-      "version": "0.17.53",
+      "version": "0.17.70",
       "title": "Per-clip hybrid trim plus transmux concat",
       "status": "specified",
       "suggestion": "S1",
+      "suggestionDecision": "accepted",
       "fallback": "full exact composition re-encode"
     },
     {
-      "version": "0.17.54",
+      "version": "0.17.80",
       "title": "Reuse PTS index during export; keep two lanes",
       "status": "specified"
     },
     {
-      "version": "0.17.55",
-      "title": "Default promotion by Antigravity only",
+      "version": "0.17.90",
+      "title": "Proven-fast defaults and polish",
       "status": "specified",
       "spinnerChange": false
     },
@@ -70,5 +81,5 @@
       "requiresIdenticalTransitionTimestamps": true
     }
   ],
-  "suggestionS1": "Increment 3 uses per-clip Media3 hybrid trim and a transmux concat. A hand-rolled partial-GOP rewriter is out of scope unless section 8 contains OVERRIDE S1."
+  "suggestionS1": "Accepted by Antigravity for v0.17.70. Per-clip Media3 hybrid trim plus transmux concat. No hand-rolled partial-GOP rewriter."
 }
