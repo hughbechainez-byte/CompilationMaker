@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.51",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.51",
+  "version": "v0.17.60",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.60",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.51/CompilationMaker-v0.17.51.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.60/CompilationMaker-v0.17.60.apk"
   },
-  "notes": "Optimized PersistentCodecSampler exact-frame decoding with GOP-sequential reuse (up to 2.5s forward without flush/seek), direct upright ROI-only YUV-to-ARGB conversion across 0/90/180/270 rotations, tolerant +/-999us PTS matching, and 3-strike codec failure resilience.",
+  "notes": "Added coarse pre-OCR 16x16 luma gating, forward-ordered refinement neighborhoods, zero-copy ARGB_8888 ML Kit recognition with reusable binarization buffers, and enabled indexed refinement on Fast/Turbo scan profiles.",
   "updates": [
+    {
+      "version": "v0.17.60",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.60",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.60/CompilationMaker-v0.17.60.apk",
+      "notes": "Added coarse pre-OCR 16x16 luma gating, forward-ordered refinement neighborhoods, zero-copy ARGB_8888 ML Kit recognition with reusable binarization buffers, and enabled indexed refinement on Fast/Turbo scan profiles."
+    },
     {
       "version": "v0.17.51",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.51",
