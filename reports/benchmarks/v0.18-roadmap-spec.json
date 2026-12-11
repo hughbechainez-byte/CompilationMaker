@@ -1,0 +1,74 @@
+{
+  "specVersion": 1,
+  "author": "grok",
+  "baseCommit": "9766a9a",
+  "baseVersion": "0.17.50",
+  "branch": "perf/scan-refine-export",
+  "sprint1a": "done",
+  "benchmarkSchema": 2,
+  "accuracyLocks": {
+    "clipWindowMs": [-10000, 30000],
+    "durationToleranceMs": 2000,
+    "ssimMeanMin": 0.95,
+    "ssimP05Min": 0.90,
+    "ssimBoundaryBandSec": 1.0,
+    "audioCorrelationPerClipMin": 0.90,
+    "audioCorrelationMeanMin": 0.95,
+    "sixNine": "otsu+average",
+    "confirmation": "target seen again in the next 2 samples",
+    "profilesExactOrder": ["FAST_REUSE", "FAST", "FAST_TURBO_45", "HYPER_15", "HYPER_10"]
+  },
+  "increments": [
+    {
+      "version": "0.17.51",
+      "title": "Decoder and ROI hot path",
+      "status": "specified",
+      "forwardReuseMaxDeltaUs": 2500000,
+      "ptsMatchToleranceUs": 999,
+      "codecDisableAfterConsecutiveExceptions": 3,
+      "frameDeadlineMs": 2500,
+      "newDiagnosticKeys": ["codecForwardReuses", "codecSeekFlushes", "codecPtsMisses", "codecHardFailures", "codecRoiPixels"],
+      "files": [
+        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/PersistentCodecSampler.kt",
+        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/MediaRetrieverFrameSampler.kt",
+        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/CornerNumberTransitionDetector.kt",
+        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/Models.kt",
+        "scanner/src/main/java/com/hughbechainez/numberchangedetector/scanner/CodecFramePlanner.kt"
+      ]
+    },
+    {
+      "version": "0.17.52",
+      "title": "Pre-OCR luma gate and forward refinement",
+      "status": "specified",
+      "preOcrLumaEdge": 16,
+      "preOcrMeanAbsDeltaMax": 4,
+      "preOcrAppliesToExactPts": false
+    },
+    {
+      "version": "0.17.53",
+      "title": "Per-clip hybrid trim plus transmux concat",
+      "status": "specified",
+      "suggestion": "S1",
+      "fallback": "full exact composition re-encode"
+    },
+    {
+      "version": "0.17.54",
+      "title": "Reuse PTS index during export; keep two lanes",
+      "status": "specified"
+    },
+    {
+      "version": "0.17.55",
+      "title": "Default promotion by Antigravity only",
+      "status": "specified",
+      "spinnerChange": false
+    },
+    {
+      "version": "0.18.0",
+      "title": "Proof against v0.17.50",
+      "status": "target",
+      "requiresStrictlyLower": ["totalMs", "scanAndRefineMs"],
+      "requiresIdenticalTransitionTimestamps": true
+    }
+  ],
+  "suggestionS1": "Increment 3 uses per-clip Media3 hybrid trim and a transmux concat. A hand-rolled partial-GOP rewriter is out of scope unless section 8 contains OVERRIDE S1."
+}
