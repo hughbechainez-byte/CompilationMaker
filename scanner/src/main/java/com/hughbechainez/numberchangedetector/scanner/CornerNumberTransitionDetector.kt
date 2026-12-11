@@ -31,6 +31,12 @@ class CornerNumberTransitionDetector(
         val pixels: RoiRecognitionCache = RoiRecognitionCache(),
         val owned: Boolean = true
     ) : AutoCloseable {
+        var lastCoarseThumb: IntArray? = null
+        var lastCoarseEvidence: DigitEvidence? = null
+        var lastCoarseWidth: Int = 0
+        var lastCoarseHeight: Int = 0
+        var coarsePixelBuffer: IntArray = IntArray(0)
+
         override fun close() {
             if (!owned) return
             recognizer.close()
@@ -208,6 +214,46 @@ class CornerNumberTransitionDetector(
                             val prepared = prepareForOcr(cropped)
                             count("preprocessWorkMs",now()-prepareStarted)
                             try {
+                                var currentCoarseThumb: IntArray? = null
+                                if (!exactPresentationTime) {
+                                    val pixelCount = prepared.width * prepared.height
+                                    if (lane.coarsePixelBuffer.size != pixelCount) {
+                                        lane.coarsePixelBuffer = IntArray(pixelCount)
+                                    }
+                                    prepared.getPixels(
+                                        lane.coarsePixelBuffer,
+                                        0,
+                                        prepared.width,
+                                        0,
+                                        0,
+                                        prepared.width,
+                                        prepared.height
+                                    )
+                                    currentCoarseThumb = coarseLumaThumb(
+                                        lane.coarsePixelBuffer,
+                                        prepared.width,
+                                        prepared.height
+                                    )
+                                    if (lane.lastCoarseWidth != prepared.width || lane.lastCoarseHeight != prepared.height) {
+                                        lane.lastCoarseThumb = null
+                                        lane.lastCoarseEvidence = null
+                                    }
+                                    val previousEvidence = lane.lastCoarseEvidence
+                                    val previousCanGate = previousEvidence?.status?.let { status ->
+                                        status != DigitRecognitionStatus.TIMEOUT &&
+                                            status != DigitRecognitionStatus.OCR_FAILURE &&
+                                            status != DigitRecognitionStatus.INVALID_FRAME
+                                    } == true
+                                    val previousThumb = lane.lastCoarseThumb
+                                    if (previousCanGate && preOcrShouldSkip(previousThumb, currentCoarseThumb, false)) {
+                                        count("preOcrGateSkips")
+                                        return previousEvidence!!.copy(
+                                            requestedTimeMs = safeTime,
+                                            actualFramePtsMs = frame.presentationTimeMs,
+                                            elapsedMs = 0L
+                                        ).also { cache[safeTime] = it }
+                                    }
+                                }
                                 emitCore(
                                     CoreActivityEvent(
                                         CoreActivityStage.PREPROCESS,
@@ -228,7 +274,11 @@ class CornerNumberTransitionDetector(
                                 )
                                 val inferenceCountBefore = lane.recognizer.inferenceCount
                                 val inferenceStarted=now()
-                                val recognition = lane.recognizer.recognize(prepared, aggressive)
+                                val recognition = try {
+                                    lane.recognizer.recognize(prepared, aggressive)
+                                } finally {
+                                    (lane.recognizer as? MlKitDigitRecognizer)?.awaitIdle()
+                                }
                                 count("ocrWorkMs",now()-inferenceStarted)
                                 count("ocrStatus_"+recognition.status.name)
                                 ocrInferences.addAndGet((lane.recognizer.inferenceCount - inferenceCountBefore).coerceAtLeast(0))
@@ -241,7 +291,7 @@ class CornerNumberTransitionDetector(
                                         actualFramePtsMs = frame.presentationTimeMs
                                     )
                                 )
-                                return DigitEvidence(
+                                val digitEvidence = DigitEvidence(
                                     requestedTimeMs = safeTime,
                                     actualFramePtsMs = frame.presentationTimeMs.takeIf { exactPresentationTime },
                                     parsedNumber = recognition.value,
@@ -251,7 +301,14 @@ class CornerNumberTransitionDetector(
                                     status = recognition.status,
                                     elapsedMs = recognition.elapsedMs,
                                     topologyDecision = recognition.topologyDecision?.name
-                                ).also {
+                                )
+                                if (!exactPresentationTime && currentCoarseThumb != null) {
+                                    lane.lastCoarseThumb = currentCoarseThumb
+                                    lane.lastCoarseEvidence = digitEvidence
+                                    lane.lastCoarseWidth = prepared.width
+                                    lane.lastCoarseHeight = prepared.height
+                                }
+                                return digitEvidence.also {
                                     cache[safeTime] = it
                                     if (reusePixels) {
                                         lane.pixels.remember(it)
@@ -367,6 +424,7 @@ class CornerNumberTransitionDetector(
                                 recognizeWithLane(lane, timeMs, exact, aggressive)
                             },
                             emitCore = ::emitCore,
+                            countMetric = ::count,
                             groupedConfirmation = reusePixels,
                             candidateIndex = index + 1,
                             candidateCount = brackets.size
@@ -637,6 +695,7 @@ class CornerNumberTransitionDetector(
         durationMs: Long,
         recognize: suspend (Long, Boolean, Boolean) -> DigitEvidence,
         emitCore: suspend (CoreActivityEvent) -> Unit,
+        countMetric: (String, Long) -> Unit,
         groupedConfirmation: Boolean,
         candidateIndex: Int,
         candidateCount: Int
@@ -710,7 +769,7 @@ class CornerNumberTransitionDetector(
 
         var low = 0
         var high = sampleTimes.lastIndex
-        while (low < high) {
+        while (refinementBinaryShouldContinue(low, high, sampleTimes)) {
             val middle = low + (high - low) / 2
             emitCore(
                 CoreActivityEvent(
@@ -721,6 +780,22 @@ class CornerNumberTransitionDetector(
                     actualFramePtsMs = sampleTimes[middle]
                 )
             )
+            val wasCached = observed.containsKey(sampleTimes[middle])
+            if (!wasCached) countMetric("refinementBinaryProbes", 1L)
+            if (valueAt(middle) == bracket.toNumber) high = middle else low = middle + 1
+        }
+
+        val fillRange = forwardFillRange(low, high, sampleTimes.lastIndex)
+        for (index in fillRange) {
+            val wasCached = observed.containsKey(sampleTimes[index])
+            valueAt(index)
+            if (!wasCached) countMetric("refinementForwardFills", 1L)
+        }
+
+        while (low < high) {
+            val middle = low + (high - low) / 2
+            val wasCached = observed.containsKey(sampleTimes[middle])
+            if (!wasCached) countMetric("refinementBinaryProbes", 1L)
             if (valueAt(middle) == bracket.toNumber) high = middle else low = middle + 1
         }
 

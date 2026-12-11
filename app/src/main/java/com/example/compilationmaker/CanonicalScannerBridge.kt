@@ -91,7 +91,7 @@ internal class CanonicalScannerBridge(private val context: Context, private val 
                 maxParallelRefinements = effectiveParallelism,
                 useKeyframeCoarseSeeking = fast30 || legacyFast || turbo || hyper,
                 retryFailedBracketsWithExact = fast30 || turbo || hyper,
-                indexedRefinement = indexedRefinement || hyper
+                indexedRefinement = indexedRefinementEnabled(profile, indexedRefinement)
             ),
             onProgress = { detectorProgress ->
                 val mapped = mapCanonicalProgress(detectorProgress)
@@ -112,6 +112,16 @@ internal class CanonicalScannerBridge(private val context: Context, private val 
         return plan.copy(reportPath = reportPath)
     }
 }
+
+internal fun indexedRefinementEnabled(profile: DetectorScanProfile, requested: Boolean): Boolean =
+    requested || when (profile) {
+        DetectorScanProfile.FAST,
+        DetectorScanProfile.FAST_REUSE,
+        DetectorScanProfile.FAST_TURBO_45,
+        DetectorScanProfile.HYPER_15,
+        DetectorScanProfile.HYPER_10 -> true
+        else -> false
+    }
 
 internal fun canonicalProfileFor(
     requestedIntervalMs: Long,

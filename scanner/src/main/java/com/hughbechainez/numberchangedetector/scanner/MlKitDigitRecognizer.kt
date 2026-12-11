@@ -8,14 +8,39 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.max
+
+internal fun binarizeInPlace(pixels: IntArray, luma: IntArray) =
+    binarizeInPlace(pixels, luma, pixels.size)
+
+internal fun binarizeInPlace(pixels: IntArray, luma: IntArray, length: Int) {
+    require(pixels.isNotEmpty() && pixels.size == luma.size)
+    require(length in 1..pixels.size)
+    var total = 0L
+    for (index in 0 until length) {
+        val pixel = pixels[index]
+        val value = (((pixel shr 16) and 0xff) * 30 + ((pixel shr 8) and 0xff) * 59 +
+            (pixel and 0xff) * 11) / 100
+        luma[index] = value
+        total += value
+    }
+    val threshold = (total / length).toInt()
+    for (index in 0 until length) {
+        pixels[index] = if (luma[index] >= threshold) 0xffffffff.toInt() else 0xff000000.toInt()
+    }
+}
 
 data class RecognitionBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     val width: Int get() = (right - left).coerceAtLeast(0)
@@ -25,9 +50,20 @@ data class RecognitionBounds(val left: Int, val top: Int, val right: Int, val bo
 class MlKitDigitRecognizer : DigitRecognizer {
     private val gate = Mutex()
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val inFlight = AtomicInteger(0)
+    private var binarizePixels = IntArray(0)
+    private var binarizeLuma = IntArray(0)
     private var closed = false
     override var inferenceCount: Int = 0
         private set
+
+    suspend fun awaitIdle() {
+        withContext(NonCancellable) {
+            withTimeoutOrNull(OCR_IDLE_TIMEOUT_MS) {
+                while (inFlight.get() != 0) delay(OCR_IDLE_POLL_MS)
+            }
+        }
+    }
 
     override suspend fun recognize(bitmap: Bitmap, aggressive: Boolean): DigitRecognition = gate.withLock {
         check(!closed) { "Digit recognizer is closed" }
@@ -50,11 +86,36 @@ class MlKitDigitRecognizer : DigitRecognizer {
 
     private suspend fun recognizeOnce(bitmap: Bitmap, branch: String): DigitRecognition {
         val started = android.os.SystemClock.elapsedRealtime()
-        val owned = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-            ?: return DigitRecognition(null, "", 0f, branch, DigitRecognitionStatus.INVALID_FRAME, 0L)
-        val task = recognizer.process(InputImage.fromBitmap(owned, 0))
+        val borrowCallerBitmap = bitmap.config == Bitmap.Config.ARGB_8888 && !bitmap.isRecycled
+        val inputBitmap = if (borrowCallerBitmap) bitmap else {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                ?: return DigitRecognition(null, "", 0f, branch, DigitRecognitionStatus.INVALID_FRAME, 0L)
+        }
+        val inputImage = try {
+            InputImage.fromBitmap(inputBitmap, 0)
+        } catch (failure: Exception) {
+            if (!borrowCallerBitmap && !inputBitmap.isRecycled) inputBitmap.recycle()
+            throw failure
+        }
+        inFlight.incrementAndGet()
+        val task = try {
+            recognizer.process(inputImage)
+        } catch (failure: Throwable) {
+            inFlight.decrementAndGet()
+            if (!borrowCallerBitmap && !inputBitmap.isRecycled) inputBitmap.recycle()
+            throw failure
+        }
         inferenceCount++
-        task.addOnCompleteListener { if (!owned.isRecycled) owned.recycle() }
+        try {
+            task.addOnCompleteListener {
+                if (!borrowCallerBitmap && !inputBitmap.isRecycled) inputBitmap.recycle()
+                inFlight.decrementAndGet()
+            }
+        } catch (failure: Throwable) {
+            inFlight.decrementAndGet()
+            if (!borrowCallerBitmap && !inputBitmap.isRecycled) inputBitmap.recycle()
+            throw failure
+        }
         val text = try {
             withTimeout(OCR_TIMEOUT_MS) { awaitTask(task) }
         } catch (_: TimeoutCancellationException) {
@@ -166,23 +227,15 @@ class MlKitDigitRecognizer : DigitRecognizer {
     }
 
     private fun binarize(source: Bitmap): Bitmap {
-        val pixels = IntArray(source.width * source.height)
-        source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
-        val luma = IntArray(pixels.size)
-        var total = 0L
-        for (index in pixels.indices) {
-            val pixel = pixels[index]
-            val value = (((pixel shr 16) and 0xff) * 30 + ((pixel shr 8) and 0xff) * 59 +
-                (pixel and 0xff) * 11) / 100
-            luma[index] = value
-            total += value
+        val length = source.width * source.height
+        if (binarizePixels.size < length) {
+            binarizePixels = IntArray(length)
+            binarizeLuma = IntArray(length)
         }
-        val threshold = (total / pixels.size.coerceAtLeast(1)).toInt()
-        for (index in pixels.indices) {
-            pixels[index] = if (luma[index] >= threshold) 0xffffffff.toInt() else 0xff000000.toInt()
-        }
+        source.getPixels(binarizePixels, 0, source.width, 0, 0, source.width, source.height)
+        binarizeInPlace(binarizePixels, binarizeLuma, length)
         return Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).apply {
-            setPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
+            setPixels(binarizePixels, 0, source.width, 0, 0, source.width, source.height)
         }
     }
 
@@ -194,6 +247,8 @@ class MlKitDigitRecognizer : DigitRecognizer {
 
     private companion object {
         const val OCR_TIMEOUT_MS = 5_000L
+        const val OCR_IDLE_TIMEOUT_MS = 1_000L
+        const val OCR_IDLE_POLL_MS = 10L
         const val DEFAULT_CONFIDENCE = 0.75f
     }
 }
