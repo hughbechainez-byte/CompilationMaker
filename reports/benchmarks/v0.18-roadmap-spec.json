@@ -41,7 +41,7 @@
       "preOcrMeanAbsDeltaMaxExclusive": 4,
       "preOcrAppliesToExactPts": false,
       "preOcrReference": "last coarse frame that actually called ML Kit, per lane",
-      "binaryContinueWhen": "open count > 15 AND time span > 2500 ms",
+      "binaryContinueWhen": "low < high && count > 15 && !(spanMs <= 2500 && count <= 20)",
       "forwardFill": "[low - 6, high + 8] ascending, then cache-only lower bound",
       "confirmationFunction": "findFirstPersistentTargetIndex unchanged",
       "indexedRefinementForcedOn": ["FAST", "FAST_REUSE", "FAST_TURBO_45", "HYPER_15", "HYPER_10"],
@@ -60,7 +60,11 @@
       "status": "specified",
       "suggestion": "S1",
       "suggestionDecision": "accepted",
-      "fallback": "full exact composition re-encode"
+      "fallback": "full exact composition re-encode",
+      "specSection": "5.5",
+      "concat": "per-clip hybrid trim, then EditedMediaItemSequence transmux audio and video",
+      "durationToleranceMs": 2000,
+      "events": ["hybrid_clip_started", "hybrid_clip_completed", "hybrid_concat_completed", "hybrid_multi_fallback"]
     },
     {
       "version": "0.17.80",
