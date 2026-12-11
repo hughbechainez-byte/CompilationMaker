@@ -1,80 +1,194 @@
 package com.hughbechainez.numberchangedetector.scanner
+
 import android.content.Context
-import android.net.Uri
+import android.graphics.Bitmap
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.media.MediaCodecInfo
-import android.graphics.Bitmap
+import android.net.Uri
 import android.os.SystemClock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** Experimental persistent byte-buffer decoder. Only exact timestamp matches are accepted. */
-internal class PersistentCodecSampler(context:Context,uri:Uri):AutoCloseable {
-    private val extractor=MediaExtractor()
-    private val codec:MediaCodec
+/** Experimental persistent byte-buffer decoder. Only near-exact timestamp matches are accepted. */
+internal class PersistentCodecSampler(context: Context, uri: Uri) : AutoCloseable {
+    private val extractor = MediaExtractor()
+    private val codec: MediaCodec
+
+    private var primed = false
+    private var dirty = false
+    private var inputEos = false
+    private var lastEmittedPtsUs = Long.MIN_VALUE
+    private var decodeRoi: ScanWindow? = null
+    private var rotationDegrees = 0
+    private val diagnosticMetrics = linkedMapOf<String, Long>()
+
     init {
-        var created:MediaCodec?=null
+        var created: MediaCodec? = null
         try {
-            extractor.setDataSource(context,uri,null)
-            val track=(0 until extractor.trackCount).first { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/")==true }
+            extractor.setDataSource(context, uri, null)
+            val track = (0 until extractor.trackCount).first {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            }
             extractor.selectTrack(track)
-            val format=extractor.getTrackFormat(track)
-            format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-            created=MediaCodec.createDecoderByType(requireNotNull(format.getString(MediaFormat.KEY_MIME)))
-            created.configure(format,null,null,0)
+            val format = extractor.getTrackFormat(track)
+            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            created = MediaCodec.createDecoderByType(requireNotNull(format.getString(MediaFormat.KEY_MIME)))
+            created.configure(format, null, null, 0)
             created.start()
-            codec=created
-        } catch(e:Exception) { runCatching { created?.release() };extractor.release();throw e }
+            codec = created
+        } catch (failure: Exception) {
+            runCatching { created?.release() }
+            extractor.release()
+            throw failure
+        }
     }
-    suspend fun frame(ms:Long,width:Int,height:Int):FrameSample? {
-        codec.flush()
-        extractor.seekTo(ms*1000,MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-        val info=MediaCodec.BufferInfo()
-        var eos=false
-        val deadline=SystemClock.elapsedRealtime()+2500
-        while(SystemClock.elapsedRealtime()<deadline) {
+
+    fun bindDecodeRoi(window: ScanWindow, rotationDegrees: Int) {
+        decodeRoi = window.normalized()
+        this.rotationDegrees = rotationDegrees
+    }
+
+    internal fun drainDiagnosticMetrics(): Map<String, Long> = diagnosticMetrics.toMap().also { diagnosticMetrics.clear() }
+
+    suspend fun frame(ms: Long, targetWidthPx: Int, rotationDegrees: Int): FrameSample? {
+        val targetUs = ms * 1_000L
+        val canForward = CodecFramePlanner.shouldForwardReuse(
+            primed = primed,
+            dirty = dirty,
+            inputEos = inputEos,
+            targetUs = targetUs,
+            lastEmittedPtsUs = lastEmittedPtsUs
+        )
+        if (!canForward) {
+            codec.flush()
+            extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            inputEos = false
+            primed = true
+            dirty = false
+            lastEmittedPtsUs = Long.MIN_VALUE
+            increment("codecSeekFlushes")
+        } else {
+            increment("codecForwardReuses")
+        }
+
+        val info = MediaCodec.BufferInfo()
+        val deadline = SystemClock.elapsedRealtime() + FRAME_DEADLINE_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
             currentCoroutineContext().ensureActive()
-            if(!eos) {
-                val i=codec.dequeueInputBuffer(1000)
-                if(i>=0) {
-                    val buffer=requireNotNull(codec.getInputBuffer(i));buffer.clear()
-                    val size=extractor.readSampleData(buffer,0)
-                    if(size<0) { codec.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);eos=true }
-                    else { codec.queueInputBuffer(i,0,size,extractor.sampleTime,0);extractor.advance() }
+            if (!inputEos) {
+                val inputIndex = codec.dequeueInputBuffer(CODEC_TIMEOUT_US)
+                if (inputIndex >= 0) {
+                    val inputBuffer = requireNotNull(codec.getInputBuffer(inputIndex))
+                    inputBuffer.clear()
+                    val size = extractor.readSampleData(inputBuffer, 0)
+                    if (size < 0) {
+                        codec.queueInputBuffer(
+                            inputIndex,
+                            0,
+                            0,
+                            0,
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                        )
+                        inputEos = true
+                    } else {
+                        codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+                        extractor.advance()
+                    }
                 }
             }
-            val out=codec.dequeueOutputBuffer(info,1000)
-            if(out>=0) {
+
+            val outputIndex = codec.dequeueOutputBuffer(info, CODEC_TIMEOUT_US)
+            if (outputIndex >= 0) {
+                lastEmittedPtsUs = info.presentationTimeUs
                 try {
-                    if(info.size>0 && info.presentationTimeUs/1000==ms) {
-                        val image=codec.getOutputImage(out) ?: return null
-                        image.use { img ->
-                            val crop=img.cropRect
-                            val planes=img.planes
-                            val pixels=IntArray(width*height)
-                            for(y in 0 until height) for(x in 0 until width) {
-                                val sx=crop.left+x*crop.width()/width
-                                val sy=crop.top+y*crop.height()/height
-                                fun sample(p:Int,xx:Int,yy:Int):Int { val plane=planes[p];return plane.buffer.get(plane.buffer.position()+yy*plane.rowStride+xx*plane.pixelStride).toInt() and 255 }
-                                val yy=(sample(0,sx,sy)-16).coerceAtLeast(0)
-                                val u=sample(1,sx/2,sy/2)-128
-                                val v=sample(2,sx/2,sy/2)-128
-                                val r=((298*yy+409*v+128) shr 8).coerceIn(0,255)
-                                val g=((298*yy-100*u-208*v+128) shr 8).coerceIn(0,255)
-                                val b=((298*yy+516*u+128) shr 8).coerceIn(0,255)
-                                pixels[y*width+x]=(255 shl 24) or (r shl 16) or (g shl 8) or b
+                    if (info.size > 0 && CodecFramePlanner.ptsMatches(info.presentationTimeUs, targetUs)) {
+                        val image = codec.getOutputImage(outputIndex)
+                        if (image == null) {
+                            increment("codecPtsMisses")
+                            return null
+                        }
+                        image.use { decodedImage ->
+                            val imageCrop = decodedImage.cropRect
+                            val crop = CodecCrop(imageCrop.left, imageCrop.top, imageCrop.right, imageCrop.bottom)
+                            val plan = CodecFramePlanner.plan(
+                                crop = crop,
+                                targetWidthPx = targetWidthPx,
+                                rotationDegrees = rotationDegrees,
+                                roi = decodeRoi
+                            ) ?: run {
+                                increment("codecPtsMisses")
+                                return null
                             }
-                            return FrameSample(ms,info.presentationTimeUs/1000,Bitmap.createBitmap(pixels,width,height,Bitmap.Config.ARGB_8888),provider="mediaCodec",codecAttempted=true)
+                            val planes = decodedImage.planes
+                            if (planes.size < 3) {
+                                increment("codecPtsMisses")
+                                return null
+                            }
+                            val layouts = planes.map { plane ->
+                                CodecPlaneLayout(
+                                    position = plane.buffer.position(),
+                                    rowStride = plane.rowStride,
+                                    pixelStride = plane.pixelStride
+                                )
+                            }
+                            val buffers = planes.map { it.buffer.duplicate() }
+                            val pixels = CodecFramePlanner.convertToArgb(plan, layouts) { planeIndex, offset ->
+                                buffers[planeIndex].get(offset).toInt() and 0xff
+                            } ?: run {
+                                increment("codecPtsMisses")
+                                return null
+                            }
+                            increment("codecRoiPixels", pixels.size.toLong())
+                            val bitmap = Bitmap.createBitmap(
+                                pixels,
+                                plan.outputWidth,
+                                plan.outputHeight,
+                                Bitmap.Config.ARGB_8888
+                            )
+                            return FrameSample(
+                                requestedTimeMs = ms,
+                                presentationTimeMs = info.presentationTimeUs / 1_000L,
+                                bitmap = bitmap,
+                                provider = "mediaCodec",
+                                codecAttempted = true,
+                                roiAlreadyApplied = decodeRoi != null
+                            )
                         }
                     }
-                    if(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM !=0) return null
-                    if(info.presentationTimeUs/1000>ms) return null
-                } finally { codec.releaseOutputBuffer(out,false) }
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                        inputEos = true
+                        return null
+                    }
+                    if (info.presentationTimeUs > targetUs + CodecFramePlanner.PTS_TOLERANCE_US) {
+                        increment("codecPtsMisses")
+                        return null
+                    }
+                } finally {
+                    codec.releaseOutputBuffer(outputIndex, false)
+                }
             }
         }
+
+        dirty = true
         return null
     }
-    override fun close(){try { codec.release() } finally { extractor.release() }}
+
+    private fun increment(key: String, amount: Long = 1L) {
+        diagnosticMetrics[key] = (diagnosticMetrics[key] ?: 0L) + amount
+    }
+
+    override fun close() {
+        try {
+            codec.release()
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private companion object {
+        const val FRAME_DEADLINE_MS = 2_500L
+        const val CODEC_TIMEOUT_US = 1_000L
+    }
 }

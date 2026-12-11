@@ -166,7 +166,8 @@ data class FrameSample(
     val presentationTimeMs: Long?,
     val bitmap: Bitmap,
     val provider: String = "retriever",
-    val codecAttempted: Boolean = false
+    val codecAttempted: Boolean = false,
+    val roiAlreadyApplied: Boolean = false
 ) : AutoCloseable {
     override fun close() {
         if (!bitmap.isRecycled) bitmap.recycle()
@@ -182,6 +183,7 @@ interface FrameSampler : AutoCloseable {
         keyframeOnly: Boolean = false
     ): FrameSample?
     fun enableIndexedRefinement() {}
+    fun bindDecodeRoi(window: ScanWindow) {}
     fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long>
 }
 

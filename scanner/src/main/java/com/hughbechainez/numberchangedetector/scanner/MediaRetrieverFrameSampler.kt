@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -49,13 +50,31 @@ class MediaRetrieverFrameSampler(
         val sourceHeight = if (portraitRotation) metadata.encodedWidth else metadata.encodedHeight
         val width = targetWidthPx.coerceAtLeast(64)
         val height = max(1, (sourceHeight.toFloat() * width / sourceWidth).toInt())
-        val tryCodec=indexed && exactPresentationTime && !codecDisabled && metadata.rotationDegrees == 0
+        val tryCodec = indexed && exactPresentationTime && !codecDisabled
         if (tryCodec) {
+            var decoder = codecSampler
             try {
-                val decoder=codecSampler ?: PersistentCodecSampler(appContext,sourceUri).also { codecSampler=it }
-                decoder.frame(safeTimeMs,width,height)?.let { return@withContext it }
-            } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch(failure:Exception) { codecDisabled=true;runCatching { codecSampler?.close() };codecSampler=null }
+                if (decoder == null) {
+                    decoder = PersistentCodecSampler(appContext, sourceUri).also { codecSampler = it }
+                    decoder.bindDecodeRoi(decodeRoi ?: ScanWindow(0f, 0f, 1f, 1f), metadata.rotationDegrees)
+                }
+                val decoded = decoder.frame(safeTimeMs, width, metadata.rotationDegrees)
+                addCodecDiagnostics(decoder.drainDiagnosticMetrics())
+                if (decoded != null) {
+                    consecutiveCodecHardFailures = 0
+                    return@withContext decoded
+                }
+            } catch (cancelled: CancellationException) {
+                decoder?.let { addCodecDiagnostics(it.drainDiagnosticMetrics()) }
+                throw cancelled
+            } catch (_: Exception) {
+                decoder?.let { addCodecDiagnostics(it.drainDiagnosticMetrics()) }
+                addCodecDiagnostic("codecHardFailures")
+                consecutiveCodecHardFailures++
+                runCatching { decoder?.close() }
+                codecSampler = null
+                if (consecutiveCodecHardFailures >= MAX_CODEC_HARD_FAILURES) codecDisabled = true
+            }
         }
         val raw = runCatching {
             val option = if (keyframeOnly) {
@@ -86,8 +105,27 @@ class MediaRetrieverFrameSampler(
     private var indexed = false
     private var codecSampler: PersistentCodecSampler? = null
     private var codecDisabled = false
+    private var consecutiveCodecHardFailures = 0
+    private var decodeRoi: ScanWindow? = null
+    private val codecDiagnosticMetrics = linkedMapOf<String, Long>()
     private var persistentExtractor: MediaExtractor? = null
     override fun enableIndexedRefinement() { indexed = true }
+
+    override fun bindDecodeRoi(window: ScanWindow) {
+        decodeRoi = window.normalized()
+        codecSampler?.bindDecodeRoi(decodeRoi!!, metadata.rotationDegrees)
+    }
+
+    internal fun consumeCodecDiagnosticMetrics(): Map<String, Long> =
+        codecDiagnosticMetrics.toMap().also { codecDiagnosticMetrics.clear() }
+
+    private fun addCodecDiagnostics(metrics: Map<String, Long>) {
+        metrics.forEach { (key, value) -> addCodecDiagnostic(key, value) }
+    }
+
+    private fun addCodecDiagnostic(key: String, value: Long = 1L) {
+        codecDiagnosticMetrics[key] = (codecDiagnosticMetrics[key] ?: 0L) + value
+    }
 
     override fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long> {
         val startUs = startMs.coerceAtLeast(0L) * 1_000L
@@ -129,5 +167,6 @@ class MediaRetrieverFrameSampler(
 
     private companion object {
         const val MAX_REFINEMENT_SAMPLES = 200_000
+        const val MAX_CODEC_HARD_FAILURES = 3
     }
 }
