@@ -138,7 +138,8 @@ data class TransitionDetectionResult(
     val transitions: List<TransitionMark>,
     val checkpoints: List<StatePoint>,
     val metrics: ScanMetrics,
-    val warnings: List<String>
+    val warnings: List<String>,
+    val ptsIndex: PtsIndex? = null
 )
 
 data class DetectionProgress(val phase: String, val message: String, val percent: Int)
@@ -185,6 +186,7 @@ interface FrameSampler : AutoCloseable {
     fun enableIndexedRefinement() {}
     fun bindDecodeRoi(window: ScanWindow) {}
     fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long>
+    fun currentPtsIndex(): PtsIndex? = null
 }
 
 interface DigitRecognizer : AutoCloseable {

@@ -117,7 +117,51 @@ class MediaRetrieverFrameSampler(
     private var decodeRoi: ScanWindow? = null
     private val codecDiagnosticMetrics = linkedMapOf<String, Long>()
     private var persistentExtractor: MediaExtractor? = null
+    private var ptsIndex: PtsIndex? = null
+    private var ptsIndexBuildAttempted = false
     override fun enableIndexedRefinement() { indexed = true }
+
+    private fun ensurePtsIndex(): PtsIndex? {
+        if (ptsIndexBuildAttempted) return ptsIndex
+        ptsIndexBuildAttempted = true
+        val started = android.os.SystemClock.elapsedRealtime()
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(appContext, sourceUri, null)
+            val track = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: return null
+            extractor.selectTrack(track)
+            val stamps = ArrayList<SampleStamp>()
+            var complete = true
+            while (true) {
+                val sampleUs = extractor.sampleTime
+                if (sampleUs < 0L) break
+                appendPtsStamp(
+                    stamps,
+                    SampleStamp(
+                        ptsMs = sampleUs / 1_000L,
+                        sync = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                    )
+                )
+                if (stamps.size >= MAX_REFINEMENT_SAMPLES) {
+                    val hasMore = extractor.advance() && extractor.sampleTime >= 0L
+                    complete = !hasMore
+                    break
+                }
+                if (!extractor.advance()) break
+            }
+            PtsIndex(stamps.toList(), complete).also {
+                ptsIndex = it
+                addCodecDiagnostic("ptsIndexBuildMs", android.os.SystemClock.elapsedRealtime() - started)
+                addCodecDiagnostic("ptsIndexSamples", it.stamps.size.toLong())
+                addCodecDiagnostic("ptsIndexKeyframes", it.stamps.count { stamp -> stamp.sync }.toLong())
+                addCodecDiagnostic("ptsIndexComplete", if (it.complete) 1L else 0L)
+            }
+        } finally {
+            extractor.release()
+        }
+    }
 
     override fun bindDecodeRoi(window: ScanWindow) {
         decodeRoi = window.normalized()
@@ -126,6 +170,8 @@ class MediaRetrieverFrameSampler(
 
     internal fun consumeCodecDiagnosticMetrics(): Map<String, Long> =
         codecDiagnosticMetrics.toMap().also { codecDiagnosticMetrics.clear() }
+
+    override fun currentPtsIndex(): PtsIndex? = ptsIndex
 
     private fun addCodecDiagnostics(metrics: Map<String, Long>) {
         metrics.forEach { (key, value) -> addCodecDiagnostic(key, value) }
@@ -136,6 +182,14 @@ class MediaRetrieverFrameSampler(
     }
 
     override fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long> {
+        if (indexed) {
+            val index = ensurePtsIndex()
+            if (index?.complete == true && endMs <= (index.stamps.lastOrNull()?.ptsMs ?: Long.MIN_VALUE)) {
+                return presentationTimesFromIndex(index, startMs, endMs).also {
+                    enumeratedPresentationTimesMs.addAll(it)
+                }
+            }
+        }
         val startUs = startMs.coerceAtLeast(0L) * 1_000L
         val endUs = endMs.coerceAtLeast(startMs) * 1_000L
         val existing = persistentExtractor

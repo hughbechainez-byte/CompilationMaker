@@ -375,6 +375,7 @@ class CompilationWorker(
                 outputFile = expectedOutputFile,
                 fastExport = fastExport,
                 hybridExport = hybridExport,
+                ptsIndex = scanResult.ptsIndex,
                 exportTelemetry = benchmark::exportEvent
             ) { message, percent ->
                 val exportPercent = percent.coerceIn(55, 95)
@@ -595,7 +596,8 @@ class CompilationWorker(
                 } else {
                     CompilationPreviewClassification.CONFIRMED
                 },
-                transitionSummaries = result.transitionSummaries
+                transitionSummaries = result.transitionSummaries,
+                ptsIndex = result.ptsIndex
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -845,7 +847,8 @@ class CompilationWorker(
         val recursiveProbeCount: Int = 0,
         val semanticLeafCount: Int = 0,
         val previewClassification: CompilationPreviewClassification = CompilationPreviewClassification.NONE,
-        val transitionSummaries: List<ScanTransitionSummary> = emptyList()
+        val transitionSummaries: List<ScanTransitionSummary> = emptyList(),
+        val ptsIndex: com.hughbechainez.numberchangedetector.scanner.PtsIndex? = null
     )
 
     companion object {

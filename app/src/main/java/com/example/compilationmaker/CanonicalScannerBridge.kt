@@ -13,6 +13,7 @@ import com.hughbechainez.numberchangedetector.scanner.ScanWindow as DetectorScan
 import com.hughbechainez.numberchangedetector.scanner.StatePoint
 import com.hughbechainez.numberchangedetector.scanner.TransitionDetectionRequest
 import com.hughbechainez.numberchangedetector.scanner.TransitionDetectionResult
+import com.hughbechainez.numberchangedetector.scanner.PtsIndex
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -40,7 +41,8 @@ internal data class CanonicalScanBridgeResult(
     val completedCheckpointCount: Int,
     val strategyFallbackUsed: Boolean,
     val strategyFallbackReason: String?,
-    val transitionSummaries: List<ScanTransitionSummary>
+    val transitionSummaries: List<ScanTransitionSummary>,
+    val ptsIndex: PtsIndex? = null
 )
 
 internal data class CanonicalScanProgress(
@@ -204,7 +206,8 @@ internal fun mapCanonicalResult(result: TransitionDetectionResult): CanonicalSca
         completedCheckpointCount = result.metrics.checkpointCount,
         strategyFallbackUsed = strategyFallbackReason != null,
         strategyFallbackReason = strategyFallbackReason,
-        transitionSummaries = summaries
+        transitionSummaries = summaries,
+        ptsIndex = result.ptsIndex
     )
 }
 

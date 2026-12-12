@@ -53,6 +53,7 @@ class MlKitDigitRecognizer : DigitRecognizer {
     private val inFlight = AtomicInteger(0)
     private var binarizePixels = IntArray(0)
     private var binarizeLuma = IntArray(0)
+    private var flatThumbPixels = IntArray(0)
     private var closed = false
     override var inferenceCount: Int = 0
         private set
@@ -74,6 +75,7 @@ class MlKitDigitRecognizer : DigitRecognizer {
         if (!aggressive || raw.status == DigitRecognitionStatus.TIMEOUT || raw.status == DigitRecognitionStatus.OCR_FAILURE) {
             return@withLock raw
         }
+        if (isFlatAggressiveMiss(bitmap)) return@withLock raw
 
         val threshold = binarize(bitmap)
         try {
@@ -237,6 +239,15 @@ class MlKitDigitRecognizer : DigitRecognizer {
         return Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).apply {
             setPixels(binarizePixels, 0, source.width, 0, 0, source.width, source.height)
         }
+    }
+
+    private fun isFlatAggressiveMiss(source: Bitmap): Boolean {
+        val length = source.width * source.height
+        if (flatThumbPixels.size < length) flatThumbPixels = IntArray(length)
+        source.getPixels(flatThumbPixels, 0, source.width, 0, 0, source.width, source.height)
+        return shouldSkipAggressiveBinarize(
+            coarseLumaThumb(flatThumbPixels, source.width, source.height)
+        )
     }
 
     override fun close() {

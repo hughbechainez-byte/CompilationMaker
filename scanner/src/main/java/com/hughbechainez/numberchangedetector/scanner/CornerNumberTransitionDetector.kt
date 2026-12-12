@@ -711,7 +711,8 @@ class CornerNumberTransitionDetector(
                     transitions = marks.sortedBy { it.eventBoundaryMs },
                     checkpoints = finalTimeline,
                     metrics = metrics,
-                    warnings = warnings
+                    warnings = warnings,
+                    ptsIndex = (sampler as? MediaRetrieverFrameSampler)?.currentPtsIndex()
                 )
             }
         }
@@ -745,6 +746,11 @@ class CornerNumberTransitionDetector(
             bracket.endMs
         }
         var sampleTimes = sampler.presentationTimesBetween(bracket.startMs, enumerationEndMs)
+            .also {
+                (sampler as? MediaRetrieverFrameSampler)
+                    ?.consumeCodecDiagnosticMetrics()
+                    ?.forEach { (key, value) -> countMetric(key, value) }
+            }
             .filter { it in bracket.startMs..enumerationEndMs }
             .distinct()
             .sorted()

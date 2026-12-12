@@ -122,6 +122,7 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
         if(!path.isNullOrBlank()) {
             val report=JSONObject(File(path).readText())
             for(key in listOf("metrics","warnings","wallClockScanMs","ocrCallCount","coarseSampleCount","acceptedTransitions","rejectedCandidates","fallbackUsed","videoDurationMs","effectiveProfileLabel","decodedFrameCount","reusedRoiCount","requestedCheckpointIntervalMs","effectiveCheckpointIntervalMs","scannerVersion")) if(report.has(key)) data.put(if(key=="metrics") "scannerMetrics" else key,report.get(key))
+            report.optJSONObject("metrics")?.optJSONObject("diagnostics")?.let { data.put("scannerDiagnostics", it) }
         }
         snapshot("scanFinished")
     }
@@ -136,9 +137,18 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     fun exportStarted(){exporting=SystemClock.elapsedRealtime();safely { data.put("exportQueueMs",exporting-queued) };snapshot("exportStarted")}
     fun exportEvent(event:JSONObject)=safely { attempts.put(event) }
     fun exportFinished(output:VerifiedCompilationOutput)=safely {
+        var streamCopyClips = 0
+        var hybridTrimClips = 0
+        for (index in 0 until attempts.length()) {
+            val event = attempts.optJSONObject(index)?.optString("event")
+            if (event == "stream_copy_clip_completed") streamCopyClips++
+            if (event == "hybrid_trim_clip_completed") hybridTrimClips++
+        }
         data.put("exportMs",SystemClock.elapsedRealtime()-exporting).put("outputBytes",output.sizeBytes)
             .put("outputDurationMs",output.durationMs)
             .put("outputDurationDeltaMs",output.durationMs-data.optLong("plannedOutputDurationMs"))
+            .put("streamCopyClips", streamCopyClips)
+            .put("hybridTrimClips", hybridTrimClips)
         snapshot("exportFinished")
     }
     fun verificationStarted(){verifyStarted=SystemClock.elapsedRealtime()}

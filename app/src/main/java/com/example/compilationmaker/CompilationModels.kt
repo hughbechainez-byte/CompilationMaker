@@ -7,6 +7,8 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.File
+import com.hughbechainez.numberchangedetector.scanner.PtsIndex
+import com.hughbechainez.numberchangedetector.scanner.clipEdgesAreSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -73,6 +75,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
         outputFile: File? = null,
         fastExport: Boolean = false,
         hybridExport: Boolean = false,
+        ptsIndex: PtsIndex? = null,
         exportTelemetry: (org.json.JSONObject) -> Unit = {},
         progress: (String, Int) -> Unit
     ): VerifiedCompilationOutput = withContext(Dispatchers.IO) {
@@ -134,28 +137,80 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                             .put("startMs", job.segment.startMs)
                             .put("endMs", job.segment.endMs)
                     )
-                    try {
-                        val base = 60 + (index * 30 / jobs.size)
-                        val span = maxOf(1, 30 / jobs.size)
-                        Media3CompilationExporter(context).export(
-                            sourceUri,
-                            listOf(job.segment),
-                            tempFiles[index],
-                            hybrid = true,
-                            telemetry = exportTelemetry
-                        ) { message, exporterPercent ->
-                            showHybridProgress(
-                                "Hybrid clip ${index + 1}/${jobs.size}: $message",
-                                base + exporterPercent * span / 100
+                    var streamCopied = false
+                    val edgesAreSync = ptsIndex?.let {
+                        clipEdgesAreSync(it, job.segment.startMs, job.segment.endMs)
+                    } == true
+                    if (edgesAreSync) {
+                        try {
+                            Media3CompilationExporter(context).export(
+                                sourceUri,
+                                listOf(job.segment),
+                                tempFiles[index],
+                                streamCopy = true,
+                                telemetry = exportTelemetry
+                            ) { message, exporterPercent ->
+                                showHybridProgress(
+                                    "Stream-copy clip ${index + 1}/${jobs.size}: $message",
+                                    60 + (index * 30 / jobs.size) + exporterPercent * maxOf(1, 30 / jobs.size) / 100
+                                )
+                            }
+                            val streamCopyCandidate = verifyCompilationOutput(tempFiles[index])
+                            check(kotlin.math.abs(streamCopyCandidate.durationMs - (job.segment.endMs - job.segment.startMs)) <= 2_000L) {
+                                "Stream-copy clip ${index + 1} duration mismatch"
+                            }
+                            streamCopied = true
+                            exportTelemetry(
+                                org.json.JSONObject()
+                                    .put("mode", "stream_copy")
+                                    .put("event", "stream_copy_clip_completed")
+                                    .put("index", index)
+                                    .put("count", jobs.size)
+                            )
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            runCatching { tempFiles[index].delete() }
+                            exportTelemetry(
+                                org.json.JSONObject()
+                                    .put("mode", "stream_copy")
+                                    .put("event", "stream_copy_clip_fallback")
+                                    .put("index", index)
+                                    .put("errorType", failure.javaClass.simpleName)
                             )
                         }
-                        check(tempFiles[index].isFile && tempFiles[index].length() > 0L) {
-                            "Hybrid clip ${index + 1} was not written"
+                    }
+                    if (!streamCopied) {
+                        try {
+                            val base = 60 + (index * 30 / jobs.size)
+                            val span = maxOf(1, 30 / jobs.size)
+                            Media3CompilationExporter(context).export(
+                                sourceUri,
+                                listOf(job.segment),
+                                tempFiles[index],
+                                hybrid = true,
+                                telemetry = exportTelemetry
+                            ) { message, exporterPercent ->
+                                showHybridProgress(
+                                    "Hybrid clip ${index + 1}/${jobs.size}: $message",
+                                    base + exporterPercent * span / 100
+                                )
+                            }
+                            check(tempFiles[index].isFile && tempFiles[index].length() > 0L) {
+                                "Hybrid clip ${index + 1} was not written"
+                            }
+                            exportTelemetry(
+                                org.json.JSONObject()
+                                    .put("mode", "hybrid")
+                                    .put("event", "hybrid_trim_clip_completed")
+                                    .put("index", index)
+                                    .put("count", jobs.size)
+                            )
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            throw HybridMultiFailure("clip", index, failure)
                         }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        throw HybridMultiFailure("clip", index, failure)
                     }
                     exportTelemetry(
                         org.json.JSONObject()

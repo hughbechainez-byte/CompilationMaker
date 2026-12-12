@@ -41,4 +41,12 @@ class PreOcrGateTest {
             assertEquals(pixels[sy * 32 + sx] and 0xff, thumb[y * 16 + x])
         }
     }
+
+    @Test
+    fun flatAggressiveMissUsesMeanAbsoluteDeviationStrictlyBelowThree() {
+        assertTrue(shouldSkipAggressiveBinarize(IntArray(256) { 100 }))
+        assertTrue(shouldSkipAggressiveBinarize(IntArray(256) { if (it == 0) 102 else 100 }))
+        assertFalse(shouldSkipAggressiveBinarize(IntArray(256) { if (it % 2 == 0) 80 else 120 }))
+        assertEquals(0, meanAbsLumaDeviation(IntArray(256) { 100 }))
+    }
 }
