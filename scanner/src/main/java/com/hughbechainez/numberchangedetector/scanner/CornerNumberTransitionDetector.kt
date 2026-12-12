@@ -370,7 +370,7 @@ class CornerNumberTransitionDetector(
                     count("coarsePasses")
                     count("coarseScheduledSamples",times.size.toLong())
                     if (times.isEmpty()) return emptyList()
-                    val laneCount = request.maxParallelRefinements.coerceIn(1, min(3, times.size))
+                    val laneCount = laneCountForCheckpoints(times.size, request.maxParallelRefinements)
                     val lanes = ArrayList<RecognitionLane>(laneCount).apply {
                         add(lane)
                         repeat(laneCount - 1) {
@@ -460,7 +460,7 @@ class CornerNumberTransitionDetector(
                     }
 
                     if (brackets.isEmpty()) return confirmed to failed
-                    val laneCount = request.maxParallelRefinements.coerceIn(1, min(3, brackets.size))
+                    val laneCount = laneCountForBrackets(brackets.size, request.maxParallelRefinements)
                     val lanes = ArrayList<RecognitionLane>(laneCount).apply {
                         add(baseLane)
                         repeat(laneCount - 1) {
@@ -862,11 +862,9 @@ class CornerNumberTransitionDetector(
                 if (valueAt(middle) == bracket.toNumber) high = middle else low = middle + 1
             }
 
-            val searchStart = max(0, low - 6)
-            val searchEnd = min(sampleTimes.lastIndex, low + 8)
-            val boundaryIndex = findFirstPersistentTargetIndex(
-                searchStart = searchStart,
-                searchEnd = searchEnd,
+            suspend fun findPersistentIn(range: IntRange): Int? = findFirstPersistentTargetIndex(
+                searchStart = range.first,
+                searchEnd = range.last,
                 sourceLastIndex = sampleTimes.lastIndex,
                 targetNumber = bracket.toNumber,
                 groupNegativeProbes = groupedConfirmation
@@ -875,13 +873,18 @@ class CornerNumberTransitionDetector(
                     CoreActivityEvent(
                         CoreActivityStage.PTS_CONFIRMATION,
                         "neighborhood",
-                        "candidate=$candidateIndex/$candidateCount index=$index range=$searchStart..$searchEnd",
+                        "candidate=$candidateIndex/$candidateCount index=$index range=$range",
                         requestedTimeMs = sampleTimes[index],
                         actualFramePtsMs = sampleTimes[index]
                     )
                 )
                 valueAt(index)
-            } ?: return null
+            }
+
+            val confirmationRanges = persistentConfirmationRanges(low, sampleTimes.lastIndex)
+            val boundaryIndex = findPersistentIn(confirmationRanges.first())
+                ?: confirmationRanges.getOrNull(1)?.let { findPersistentIn(it) }
+                ?: return null
 
             val boundaryMs = sampleTimes[boundaryIndex]
             if (boundaryMs !in bracket.startMs..bracket.endMs) return null

@@ -8,6 +8,26 @@ internal fun refinementBinaryShouldContinue(low: Int, high: Int, sampleTimes: Li
     return low < high && count > 15 && !(spanMs <= 2_500L && count <= 20)
 }
 
+internal fun laneCountForCheckpoints(timesSize: Int, requested: Int): Int {
+    require(timesSize >= 0)
+    if (timesSize <= 8) return 1
+    return requested.coerceIn(1, minOf(3, timesSize))
+}
+
+internal fun laneCountForBrackets(bracketCount: Int, requested: Int): Int {
+    require(bracketCount >= 0)
+    if (bracketCount == 0) return 1
+    return requested.coerceIn(1, minOf(3, bracketCount))
+}
+
+internal fun persistentConfirmationRanges(low: Int, lastIndex: Int): List<IntRange> {
+    require(low >= 0 && lastIndex >= 0 && low <= lastIndex)
+    val narrowEnd = minOf(lastIndex, low + 2)
+    val narrow = low..narrowEnd
+    val fallback = maxOf(0, low - 6)..minOf(lastIndex, low + 8)
+    return if (narrow == fallback) listOf(narrow) else listOf(narrow, fallback)
+}
+
 internal fun forwardFillRange(low: Int, high: Int, lastIndex: Int): IntRange {
     require(low >= 0 && high >= low && lastIndex >= 0)
     val start = (low - 6).coerceAtLeast(0)

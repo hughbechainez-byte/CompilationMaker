@@ -31,6 +31,20 @@ class RefinementScheduleTest {
     }
 
     @Test
+    fun laneThresholdsKeepSmallCoarseScansOnTheWarmLane() {
+        assertEquals(1, laneCountForCheckpoints(8, 3))
+        assertEquals(3, laneCountForCheckpoints(9, 3))
+        assertEquals(2, laneCountForBrackets(2, 3))
+        assertEquals(3, laneCountForBrackets(4, 3))
+    }
+
+    @Test
+    fun persistentConfirmationStartsNarrowAndFallsBackToNeighborhood() {
+        assertEquals(listOf(20..22, 14..28), persistentConfirmationRanges(20, 100))
+        assertEquals(listOf(0..2), persistentConfirmationRanges(0, 2))
+    }
+
+    @Test
     fun forwardFillRequiresDenseMedianSteps() {
         assertFalse(prefetchForwardFill((0..4).map { it * 500L }, 0..4))
         assertTrue(prefetchForwardFill((0..4).map { it * 33L }, 0..4))
