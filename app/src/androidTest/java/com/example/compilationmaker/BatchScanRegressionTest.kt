@@ -157,7 +157,15 @@ class BatchScanRegressionTest {
             assertEquals(listOf(1,2),scan.transitionSummaries.map { it.toNumber })
             if (reference == null) reference = marks else assertEquals(reference,marks)
             val metrics = report.getJSONObject("metrics")
-            Log.i("BatchScanQA", "$mode ms=${metrics.getLong("wallClockMs")} ocr=${metrics.getInt("ocrInferenceCount")} reused=${metrics.getInt("reusedRoiCount")} pts=$marks")
+            val diagnostics = metrics.optJSONObject("diagnostics") ?: JSONObject()
+            val diagnosticKeys = listOf(
+                "frameFetchWorkMs", "ocrWorkMs", "mediaCodecFrames", "retrieverFrames",
+                "codecForwardReuses", "codecSeekFlushes", "preOcrGateSkips", "refinementForwardFills"
+            )
+            val diagnosticsText = diagnosticKeys.joinToString(" ") { key ->
+                "$key=${diagnostics.optLong(key, 0L)}"
+            }
+            Log.i("BatchScanQA", "$mode ms=${metrics.getLong("wallClockMs")} ocr=${metrics.getInt("ocrInferenceCount")} reused=${metrics.getInt("reusedRoiCount")} pts=$marks $diagnosticsText")
         }
     }
 

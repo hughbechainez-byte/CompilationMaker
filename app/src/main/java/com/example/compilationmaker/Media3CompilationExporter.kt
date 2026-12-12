@@ -181,4 +181,127 @@ internal class Media3CompilationExporter(context: Context) {
             }
         }
     }
+
+    suspend fun concatTransmux(
+        clips: List<File>,
+        output: File,
+        telemetry: (org.json.JSONObject) -> Unit = {},
+        progress: (message: String, percent: Int) -> Unit
+    ) {
+        require(clips.size >= 2) { "At least two clips are required for concat" }
+        require(clips.all { it.isFile && it.length() > 0L }) { "Every hybrid clip must be readable" }
+        output.parentFile?.mkdirs()
+        if (output.exists() && !output.delete()) {
+            throw IllegalStateException("Unable to replace existing output ${output.absolutePath}")
+        }
+        val started = android.os.SystemClock.elapsedRealtime()
+        fun event(kind: String, extra: org.json.JSONObject = org.json.JSONObject()) {
+            runCatching {
+                telemetry(
+                    extra.put("mode", "hybrid_concat")
+                        .put("event", kind)
+                        .put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started)
+                )
+            }
+        }
+        event("started", org.json.JSONObject().put("count", clips.size))
+        suspendCancellableCoroutine { continuation ->
+            val handler = Handler(Looper.getMainLooper())
+            var transformer: Transformer? = null
+            var progressTicker: Runnable? = null
+
+            fun stopProgressTicker() {
+                progressTicker?.let(handler::removeCallbacks)
+                progressTicker = null
+            }
+
+            fun finishWithFailure(failure: Throwable, cancelTransformer: Boolean) {
+                event("failure", org.json.JSONObject().put("errorType", failure.javaClass.simpleName))
+                stopProgressTicker()
+                val activeTransformer = transformer
+                transformer = null
+                if (cancelTransformer) runCatching { activeTransformer?.cancel() }
+                if (continuation.isActive) continuation.resumeWithException(failure)
+            }
+
+            continuation.invokeOnCancellation {
+                event("cancelled")
+                handler.post {
+                    stopProgressTicker()
+                    val activeTransformer = transformer
+                    transformer = null
+                    runCatching { activeTransformer?.cancel() }
+                }
+            }
+
+            handler.post {
+                if (!continuation.isActive) return@post
+                try {
+                    val editedItems = clips.map { clip ->
+                        EditedMediaItem.Builder(
+                            MediaItem.Builder().setUri(Uri.fromFile(clip)).build()
+                        ).build()
+                    }
+                    val composition = Composition.Builder(
+                        EditedMediaItemSequence.withAudioAndVideoFrom(editedItems)
+                    )
+                        .setTransmuxAudio(true)
+                        .setTransmuxVideo(true)
+                        .build()
+                    val listener = object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            stopProgressTicker()
+                            transformer = null
+                            if (!continuation.isActive) return
+                            event("completed", org.json.JSONObject().put("count", clips.size))
+                            progress("Hybrid concat complete", 95)
+                            continuation.resume(Unit)
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            finishWithFailure(exportException, cancelTransformer = false)
+                        }
+                    }
+                    val activeTransformer = Transformer.Builder(appContext)
+                        .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                        .setVideoMimeType(MimeTypes.VIDEO_H264)
+                        .addListener(listener)
+                        .build()
+                    transformer = activeTransformer
+                    val progressHolder = ProgressHolder()
+                    progressTicker = object : Runnable {
+                        override fun run() {
+                            val currentTransformer = transformer ?: return
+                            if (!continuation.isActive) {
+                                stopProgressTicker()
+                                runCatching { currentTransformer.cancel() }
+                                transformer = null
+                                return
+                            }
+                            try {
+                                if (currentTransformer.getProgress(progressHolder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                    progress(
+                                        "Concatenating hybrid clips (${progressHolder.progress.coerceIn(0, 100)}%)",
+                                        90 + progressHolder.progress.coerceIn(0, 100) * 5 / 100
+                                    )
+                                }
+                                handler.postDelayed(this, 500L)
+                            } catch (failure: Throwable) {
+                                finishWithFailure(failure, cancelTransformer = true)
+                            }
+                        }
+                    }
+                    progress("Starting hybrid audio/video concat", 90)
+                    activeTransformer.start(composition, output.absolutePath)
+                    progressTicker?.let(handler::post)
+                } catch (failure: Throwable) {
+                    finishWithFailure(failure, cancelTransformer = true)
+                }
+            }
+        }
+    }
 }

@@ -104,13 +104,15 @@ class CornerNumberTransitionDetector(
                     lane: RecognitionLane,
                     timeMs: Long,
                     exactPresentationTime: Boolean,
-                    aggressive: Boolean
+                    aggressive: Boolean,
+                    prefetchedFrame: FrameSample? = null
                 ): DigitEvidence {
                     currentCoroutineContext().ensureActive()
                     val safeTime = timeMs.coerceIn(0L, metadata.durationMs)
                     val cache = if (exactPresentationTime) lane.exactCache else lane.coarseCache
                     val cached = cache[safeTime]
                     if (cached != null && (cached.parsedNumber != null || !aggressive)) {
+                        prefetchedFrame?.close()
                         emitCore(
                             CoreActivityEvent(
                                 CoreActivityStage.OCR,
@@ -132,20 +134,24 @@ class CornerNumberTransitionDetector(
                             requestedTimeMs = safeTime
                         )
                     )
-                    val decodeStarted=now()
-                    count(if(exactPresentationTime) "exactFrameRequests" else "coarseFrameRequests")
-                    val fetchedFrame = try {
-                        lane.sampler.frameAt(
-                            safeTime,
-                            lane.targetFrameWidthPx,
-                            exactPresentationTime,
-                            keyframeOnly = request.useKeyframeCoarseSeeking && !exactPresentationTime
-                        )
-                    } finally {
-                        count("frameFetchWorkMs", now() - decodeStarted)
-                        (lane.sampler as? MediaRetrieverFrameSampler)
-                            ?.consumeCodecDiagnosticMetrics()
-                            ?.forEach { (key, value) -> count(key, value) }
+                    val fetchedFrame = if (prefetchedFrame != null) {
+                        prefetchedFrame
+                    } else {
+                        val decodeStarted=now()
+                        count(if(exactPresentationTime) "exactFrameRequests" else "coarseFrameRequests")
+                        try {
+                            lane.sampler.frameAt(
+                                safeTime,
+                                lane.targetFrameWidthPx,
+                                exactPresentationTime,
+                                keyframeOnly = request.useKeyframeCoarseSeeking && !exactPresentationTime
+                            )
+                        } finally {
+                            count("frameFetchWorkMs", now() - decodeStarted)
+                            (lane.sampler as? MediaRetrieverFrameSampler)
+                                ?.consumeCodecDiagnosticMetrics()
+                                ?.forEach { (key, value) -> count(key, value) }
+                        }
                     }
                     val frame = fetchedFrame ?: return DigitEvidence(
                             requestedTimeMs = safeTime,
@@ -168,10 +174,12 @@ class CornerNumberTransitionDetector(
                             count("missingFrames")
                             cache[safeTime] = it
                         }
-                    count(if(frame.provider=="mediaCodec") "mediaCodecFrames" else "retrieverFrames")
-                    if(frame.codecAttempted) count("mediaCodecAttempts")
-                    if(frame.codecAttempted && frame.provider!="mediaCodec") count("mediaCodecFallbackFrames")
-                    decodedFrames.incrementAndGet()
+                    if (prefetchedFrame == null) {
+                        count(if(frame.provider=="mediaCodec") "mediaCodecFrames" else "retrieverFrames")
+                        if(frame.codecAttempted) count("mediaCodecAttempts")
+                        if(frame.codecAttempted && frame.provider!="mediaCodec") count("mediaCodecFallbackFrames")
+                        decodedFrames.incrementAndGet()
+                    }
                     emitCore(
                         CoreActivityEvent(
                             CoreActivityStage.FRAME_FETCH,
@@ -420,12 +428,14 @@ class CornerNumberTransitionDetector(
                             bracket = bracket,
                             sampler = lane.sampler,
                             durationMs = metadata.durationMs,
-                            recognize = { timeMs, exact, aggressive ->
-                                recognizeWithLane(lane, timeMs, exact, aggressive)
+                            recognize = { timeMs, exact, aggressive, prefetched ->
+                                recognizeWithLane(lane, timeMs, exact, aggressive, prefetched)
                             },
                             emitCore = ::emitCore,
                             countMetric = ::count,
+                            countDecodedFrame = { decodedFrames.incrementAndGet(); Unit },
                             groupedConfirmation = reusePixels,
+                            targetFrameWidthPx = lane.targetFrameWidthPx,
                             candidateIndex = index + 1,
                             candidateCount = brackets.size
                         )
@@ -693,9 +703,11 @@ class CornerNumberTransitionDetector(
         bracket: TransitionBracket,
         sampler: FrameSampler,
         durationMs: Long,
-        recognize: suspend (Long, Boolean, Boolean) -> DigitEvidence,
+        recognize: suspend (Long, Boolean, Boolean, FrameSample?) -> DigitEvidence,
+        targetFrameWidthPx: Int,
         emitCore: suspend (CoreActivityEvent) -> Unit,
         countMetric: (String, Long) -> Unit,
+        countDecodedFrame: () -> Unit,
         groupedConfirmation: Boolean,
         candidateIndex: Int,
         candidateCount: Int
@@ -741,6 +753,7 @@ class CornerNumberTransitionDetector(
         if (!hasIndependentBoundaryConfirmationSamples(bracket, sampleTimes.size)) return null
 
         val observed = LinkedHashMap<Long, DigitEvidence>()
+        val prefetchedFrames = LinkedHashMap<Long, FrameSample>()
         suspend fun valueAt(index: Int): Int? {
             val time = sampleTimes[index]
             observed[time]?.let { return it.parsedNumber }
@@ -753,7 +766,7 @@ class CornerNumberTransitionDetector(
                     actualFramePtsMs = time
                 )
             )
-            val evidence = recognize(time, true, true)
+            val evidence = recognize(time, true, true, prefetchedFrames.remove(time))
             observed[time] = evidence
             emitCore(
                 CoreActivityEvent(
@@ -767,9 +780,10 @@ class CornerNumberTransitionDetector(
             return evidence.parsedNumber
         }
 
-        var low = 0
-        var high = sampleTimes.lastIndex
-        while (refinementBinaryShouldContinue(low, high, sampleTimes)) {
+        try {
+            var low = 0
+            var high = sampleTimes.lastIndex
+            while (refinementBinaryShouldContinue(low, high, sampleTimes)) {
             val middle = low + (high - low) / 2
             emitCore(
                 CoreActivityEvent(
@@ -785,73 +799,102 @@ class CornerNumberTransitionDetector(
             if (valueAt(middle) == bracket.toNumber) high = middle else low = middle + 1
         }
 
-        val fillRange = forwardFillRange(low, high, sampleTimes.lastIndex)
-        for (index in fillRange) {
-            val wasCached = observed.containsKey(sampleTimes[index])
-            valueAt(index)
-            if (!wasCached) countMetric("refinementForwardFills", 1L)
-        }
+            val fillRange = forwardFillRange(low, high, sampleTimes.lastIndex)
+            for (index in fillRange) {
+                val time = sampleTimes[index]
+                if (observed.containsKey(time) || prefetchedFrames.containsKey(time)) continue
+                emitCore(
+                    CoreActivityEvent(
+                        CoreActivityStage.FRAME_FETCH,
+                        "forward-fill",
+                        "candidate=$candidateIndex/$candidateCount index=$index/${sampleTimes.lastIndex}",
+                        requestedTimeMs = time
+                    )
+                )
+                val decodeStarted = android.os.SystemClock.elapsedRealtime()
+                countMetric("exactFrameRequests", 1L)
+                val frame = try {
+                    sampler.frameAt(time, targetFrameWidthPx, exactPresentationTime = true)
+                } finally {
+                    countMetric("frameFetchWorkMs", android.os.SystemClock.elapsedRealtime() - decodeStarted)
+                    (sampler as? MediaRetrieverFrameSampler)
+                        ?.consumeCodecDiagnosticMetrics()
+                        ?.forEach { (key, value) -> countMetric(key, value) }
+                }
+                if (frame != null) {
+                    prefetchedFrames[time] = frame
+                    countMetric("refinementForwardFills", 1L)
+                    countMetric(if(frame.provider == "mediaCodec") "mediaCodecFrames" else "retrieverFrames", 1L)
+                    if (frame.codecAttempted) countMetric("mediaCodecAttempts", 1L)
+                    if (frame.codecAttempted && frame.provider != "mediaCodec") countMetric("mediaCodecFallbackFrames", 1L)
+                    countDecodedFrame()
+                }
+            }
 
-        while (low < high) {
-            val middle = low + (high - low) / 2
-            val wasCached = observed.containsKey(sampleTimes[middle])
-            if (!wasCached) countMetric("refinementBinaryProbes", 1L)
-            if (valueAt(middle) == bracket.toNumber) high = middle else low = middle + 1
-        }
+            while (low < high) {
+                val middle = low + (high - low) / 2
+                val wasCached = observed.containsKey(sampleTimes[middle])
+                if (!wasCached) countMetric("refinementBinaryProbes", 1L)
+                if (valueAt(middle) == bracket.toNumber) high = middle else low = middle + 1
+            }
 
-        val searchStart = max(0, low - 6)
-        val searchEnd = min(sampleTimes.lastIndex, low + 8)
-        val boundaryIndex = findFirstPersistentTargetIndex(
-            searchStart = searchStart,
-            searchEnd = searchEnd,
-            sourceLastIndex = sampleTimes.lastIndex,
-            targetNumber = bracket.toNumber,
-            groupNegativeProbes = groupedConfirmation
-        ) { index ->
+            val searchStart = max(0, low - 6)
+            val searchEnd = min(sampleTimes.lastIndex, low + 8)
+            val boundaryIndex = findFirstPersistentTargetIndex(
+                searchStart = searchStart,
+                searchEnd = searchEnd,
+                sourceLastIndex = sampleTimes.lastIndex,
+                targetNumber = bracket.toNumber,
+                groupNegativeProbes = groupedConfirmation
+            ) { index ->
+                emitCore(
+                    CoreActivityEvent(
+                        CoreActivityStage.PTS_CONFIRMATION,
+                        "neighborhood",
+                        "candidate=$candidateIndex/$candidateCount index=$index range=$searchStart..$searchEnd",
+                        requestedTimeMs = sampleTimes[index],
+                        actualFramePtsMs = sampleTimes[index]
+                    )
+                )
+                valueAt(index)
+            } ?: return null
+
+            val boundaryMs = sampleTimes[boundaryIndex]
+            if (boundaryMs !in bracket.startMs..bracket.endMs) return null
+            val actualBoundaryPtsMs = observed[boundaryMs]?.actualFramePtsMs ?: return null
+            if (actualBoundaryPtsMs !in bracket.startMs..bracket.endMs) return null
             emitCore(
                 CoreActivityEvent(
                     CoreActivityStage.PTS_CONFIRMATION,
-                    "neighborhood",
-                    "candidate=$candidateIndex/$candidateCount index=$index range=$searchStart..$searchEnd",
-                    requestedTimeMs = sampleTimes[index],
-                    actualFramePtsMs = sampleTimes[index]
+                    "boundary",
+                    "candidate=$candidateIndex/$candidateCount confirmed ${bracket.fromNumber ?: "none"}->${bracket.toNumber}",
+                    requestedTimeMs = boundaryMs,
+                    actualFramePtsMs = boundaryMs
                 )
             )
-            valueAt(index)
-        } ?: return null
+            val targetEvidence = observed.values.filter {
+                it.parsedNumber == bracket.toNumber && it.requestedTimeMs in boundaryMs..(boundaryMs + 1_000L)
+            }
+            val confidence = targetEvidence.map { it.confidence }.average().takeIf { !it.isNaN() }
+                ?.toFloat()?.coerceIn(0.35f, 1f) ?: 0.5f
+            val compactEvidence = observed.values
+                .distinctBy { it.requestedTimeMs }
+                .sortedBy { abs(it.requestedTimeMs - boundaryMs) }
+                .take(12)
+                .sortedBy { it.requestedTimeMs }
 
-        val boundaryMs = sampleTimes[boundaryIndex]
-        if (boundaryMs !in bracket.startMs..bracket.endMs) return null
-        val actualBoundaryPtsMs = observed[boundaryMs]?.actualFramePtsMs ?: return null
-        if (actualBoundaryPtsMs !in bracket.startMs..bracket.endMs) return null
-        emitCore(
-            CoreActivityEvent(
-                CoreActivityStage.PTS_CONFIRMATION,
-                "boundary",
-                "candidate=$candidateIndex/$candidateCount confirmed ${bracket.fromNumber ?: "none"}->${bracket.toNumber}",
-                requestedTimeMs = boundaryMs,
-                actualFramePtsMs = boundaryMs
+            return TransitionMark(
+                eventBoundaryMs = actualBoundaryPtsMs,
+                actualFramePtsMs = actualBoundaryPtsMs,
+                fromNumber = bracket.fromNumber,
+                toNumber = bracket.toNumber,
+                confidence = confidence,
+                evidence = compactEvidence
             )
-        )
-        val targetEvidence = observed.values.filter {
-            it.parsedNumber == bracket.toNumber && it.requestedTimeMs in boundaryMs..(boundaryMs + 1_000L)
+        } finally {
+            prefetchedFrames.values.forEach(FrameSample::close)
+            prefetchedFrames.clear()
         }
-        val confidence = targetEvidence.map { it.confidence }.average().takeIf { !it.isNaN() }
-            ?.toFloat()?.coerceIn(0.35f, 1f) ?: 0.5f
-        val compactEvidence = observed.values
-            .distinctBy { it.requestedTimeMs }
-            .sortedBy { abs(it.requestedTimeMs - boundaryMs) }
-            .take(12)
-            .sortedBy { it.requestedTimeMs }
-
-        return TransitionMark(
-            eventBoundaryMs = actualBoundaryPtsMs,
-            actualFramePtsMs = actualBoundaryPtsMs,
-            fromNumber = bracket.fromNumber,
-            toNumber = bracket.toNumber,
-            confidence = confidence,
-            evidence = compactEvidence
-        )
     }
 
     private fun generateFallbackTimes(startMs: Long, endMs: Long, durationMs: Long): List<Long> {

@@ -34,12 +34,15 @@ class RefinementScheduleTest {
     fun phasedForwardNeighborhoodKeepsOldBoundaryForFortyMonotonicTimelines() = runBlocking {
         for (firstTarget in 0..39) {
             val sampleTimes = (0..39).map { it * 33L }
-            suspend fun runPhased(): Pair<Int?, List<Int>> {
+            suspend fun runPhased(): Triple<Int?, Int, Int> {
                 val seen = linkedMapOf<Int, Int?>()
-                val uncached = ArrayList<Int>()
+                val prefetched = HashSet<Int>()
+                val ocrReads = ArrayList<Int>()
+                val decodeReads = ArrayList<Int>()
                 suspend fun valueAt(index: Int): Int? {
                     if (seen.containsKey(index)) return seen[index]
-                    uncached += index
+                    if (!prefetched.remove(index)) decodeReads += index
+                    ocrReads += index
                     return (if (index >= firstTarget) 1 else 0).also { seen[index] = it }
                 }
                 var low = 0
@@ -51,17 +54,19 @@ class RefinementScheduleTest {
                 val fillWindow = forwardFillRange(low, high, sampleTimes.lastIndex)
                 val fillReads = ArrayList<Int>()
                 for (index in fillWindow) {
-                    val wasObserved = seen.containsKey(index)
-                    valueAt(index)
-                    if (!wasObserved) fillReads += index
+                    if (seen.containsKey(index) || prefetched.contains(index)) continue
+                    decodeReads += index
+                    prefetched += index
+                    fillReads += index
                 }
                 assertTrue("fill must be ascending", fillReads.zipWithNext().all { it.first < it.second })
 
+                val decodeCountAfterFill = decodeReads.size
                 while (low < high) {
                     val middle = low + (high - low) / 2
                     if (valueAt(middle) == 1) high = middle else low = middle + 1
                 }
-                val readsBeforeConfirmation = uncached.size
+                val ocrCountBeforeConfirmation = ocrReads.size
                 val boundary = findFirstPersistentTargetIndex(
                     searchStart = maxOf(0, low - 6),
                     searchEnd = minOf(sampleTimes.lastIndex, low + 8),
@@ -70,20 +75,25 @@ class RefinementScheduleTest {
                     groupNegativeProbes = true,
                     valueAt = ::valueAt
                 )
-                assertEquals("confirmation must stay cache-only", readsBeforeConfirmation, uncached.size)
-                return boundary to uncached
+                assertEquals("Phase C must use prefetched frames", decodeCountAfterFill, decodeReads.size)
+                assertEquals("confirmation must stay cache-only", decodeCountAfterFill, decodeReads.size)
+                return Triple(boundary, ocrReads.size, ocrCountBeforeConfirmation)
             }
 
-            suspend fun runOld(): Int? {
+            suspend fun runOld(): Pair<Int?, Int> {
                 val observed = HashMap<Int, Int?>()
-                suspend fun valueAt(index: Int): Int? = observed.getOrPut(index) { if (index >= firstTarget) 1 else 0 }
+                var ocrCount = 0
+                suspend fun valueAt(index: Int): Int? = observed.getOrPut(index) {
+                    ocrCount += 1
+                    if (index >= firstTarget) 1 else 0
+                }
                 var low = 0
                 var high = sampleTimes.lastIndex
                 while (low < high) {
                     val middle = low + (high - low) / 2
                     if (valueAt(middle) == 1) high = middle else low = middle + 1
                 }
-                return findFirstPersistentTargetIndex(
+                val boundary = findFirstPersistentTargetIndex(
                     searchStart = maxOf(0, low - 6),
                     searchEnd = minOf(sampleTimes.lastIndex, low + 8),
                     sourceLastIndex = sampleTimes.lastIndex,
@@ -91,9 +101,13 @@ class RefinementScheduleTest {
                     groupNegativeProbes = true,
                     valueAt = ::valueAt
                 )
+                return boundary to ocrCount
             }
 
-            assertEquals("firstTarget=$firstTarget", runOld(), runPhased().first)
+            val old = runOld()
+            val phased = runPhased()
+            assertEquals("firstTarget=$firstTarget", old.first, phased.first)
+            assertTrue("firstTarget=$firstTarget OCR must not increase", phased.second <= old.second)
         }
     }
 }

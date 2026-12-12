@@ -58,6 +58,12 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
 
     private val tag = "CompilationEngine"
 
+    private class HybridMultiFailure(
+        val stage: String,
+        val clipIndex: Int?,
+        cause: Throwable
+    ) : RuntimeException(cause)
+
     suspend fun renderCompilation(
         sourceUri: Uri,
         segments: List<SegmentWindow>,
@@ -99,7 +105,130 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                 return@withContext candidate
             } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
             catch(failure:Exception) { exportTelemetry(org.json.JSONObject().put("mode","hybrid").put("event","fallback").put("errorType",failure.javaClass.simpleName)); progress("Hybrid trim unavailable; using exact export",57) }
-        } else if(hybridExport) { exportTelemetry(org.json.JSONObject().put("mode","hybrid").put("event","skipped_multi_clip")); progress("Hybrid trim supports one clip; using exact export",57) }
+        } else if (hybridExport) {
+            val jobs = planHybridConcat(exactSegments)
+                ?: error("Hybrid multi-clip export requires at least two valid segments")
+            val tempDir = File(
+                context.cacheDir,
+                "hybrid-clips/${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}"
+            ).apply { mkdirs() }
+            val tempFiles = jobs.map { File(tempDir, it.fileName) }
+            var lastHybridProgress = 57
+            fun showHybridProgress(message: String, percent: Int) {
+                val monotonic = percent.coerceAtLeast(lastHybridProgress).coerceIn(0, 100)
+                lastHybridProgress = monotonic
+                progress(message, monotonic)
+            }
+            fun cleanupHybridOutput() {
+                runCatching { tempDir.deleteRecursively() }
+                if (output.exists()) runCatching { output.delete() }
+            }
+            try {
+                jobs.forEachIndexed { index, job ->
+                    exportTelemetry(
+                        org.json.JSONObject()
+                            .put("mode", "hybrid")
+                            .put("event", "hybrid_clip_started")
+                            .put("index", index)
+                            .put("count", jobs.size)
+                            .put("startMs", job.segment.startMs)
+                            .put("endMs", job.segment.endMs)
+                    )
+                    try {
+                        val base = 60 + (index * 30 / jobs.size)
+                        val span = maxOf(1, 30 / jobs.size)
+                        Media3CompilationExporter(context).export(
+                            sourceUri,
+                            listOf(job.segment),
+                            tempFiles[index],
+                            hybrid = true,
+                            telemetry = exportTelemetry
+                        ) { message, exporterPercent ->
+                            showHybridProgress(
+                                "Hybrid clip ${index + 1}/${jobs.size}: $message",
+                                base + exporterPercent * span / 100
+                            )
+                        }
+                        check(tempFiles[index].isFile && tempFiles[index].length() > 0L) {
+                            "Hybrid clip ${index + 1} was not written"
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        throw HybridMultiFailure("clip", index, failure)
+                    }
+                    exportTelemetry(
+                        org.json.JSONObject()
+                            .put("mode", "hybrid")
+                            .put("event", "hybrid_clip_completed")
+                            .put("index", index)
+                            .put("count", jobs.size)
+                            .put("bytes", tempFiles[index].length())
+                    )
+                }
+
+                try {
+                    Media3CompilationExporter(context).concatTransmux(
+                        tempFiles,
+                        output,
+                        telemetry = exportTelemetry
+                    ) { message, percent ->
+                        showHybridProgress(message, 90 + percent * 5 / 100)
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    throw HybridMultiFailure("concat", null, failure)
+                }
+
+                val candidate = try {
+                    verifyCompilationOutput(output)
+                } catch (failure: Exception) {
+                    throw HybridMultiFailure("duration", null, failure)
+                }
+                if (kotlin.math.abs(candidate.durationMs - expectedDurationMs) > 2_000L) {
+                    throw HybridMultiFailure(
+                        "duration",
+                        null,
+                        IllegalStateException(
+                            "Hybrid concat duration ${candidate.durationMs}ms differs from " +
+                                "${expectedDurationMs}ms"
+                        )
+                    )
+                }
+                exportTelemetry(
+                    org.json.JSONObject()
+                        .put("mode", "hybrid")
+                        .put("event", "hybrid_concat_completed")
+                        .put("count", jobs.size)
+                )
+                tempDir.deleteRecursively()
+                return@withContext candidate
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                cleanupHybridOutput()
+                throw cancelled
+            } catch (failure: HybridMultiFailure) {
+                cleanupHybridOutput()
+                val fallback = org.json.JSONObject()
+                    .put("mode", "hybrid")
+                    .put("event", "hybrid_multi_fallback")
+                    .put("stage", failure.stage)
+                    .put("errorType", failure.cause?.javaClass?.simpleName ?: failure.javaClass.simpleName)
+                failure.clipIndex?.let { fallback.put("index", it) }
+                exportTelemetry(fallback)
+                showHybridProgress("Hybrid multi-clip unavailable; using exact export", 57)
+            } catch (failure: Exception) {
+                cleanupHybridOutput()
+                exportTelemetry(
+                    org.json.JSONObject()
+                        .put("mode", "hybrid")
+                        .put("event", "hybrid_multi_fallback")
+                        .put("stage", "concat")
+                        .put("errorType", failure.javaClass.simpleName)
+                )
+                showHybridProgress("Hybrid multi-clip unavailable; using exact export", 57)
+            }
+        }
         if (fastExport) {
             try {
                 Media3CompilationExporter(context).export(sourceUri,exactSegments,output,streamCopy=true,telemetry=exportTelemetry,progress=progress)
