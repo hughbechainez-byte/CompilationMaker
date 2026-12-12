@@ -56,20 +56,25 @@
     },
     {
       "version": "0.17.70",
-      "title": "Per-clip hybrid trim plus transmux concat",
+      "title": "P0 decode-only refinement fill plus per-clip hybrid concat",
       "status": "specified",
+      "specSection": "5.5 and 5.5A",
+      "phaseB": "decode-only forward fill; OCR only from phase C and findFirstPersistentTargetIndex",
+      "ocrTargets": {"FAST": 40, "FAST_REUSE": 33},
       "suggestion": "S1",
       "suggestionDecision": "accepted",
       "fallback": "full exact composition re-encode",
-      "specSection": "5.5",
       "concat": "per-clip hybrid trim, then EditedMediaItemSequence transmux audio and video",
       "durationToleranceMs": 2000,
       "events": ["hybrid_clip_started", "hybrid_clip_completed", "hybrid_concat_completed", "hybrid_multi_fallback"]
     },
     {
       "version": "0.17.80",
-      "title": "Reuse PTS index during export; keep two lanes",
-      "status": "specified"
+      "title": "PTS and keyframe index reuse",
+      "status": "drafted",
+      "specSection": "5.6",
+      "missingIndex": "use v0.17.70 hybrid trim; do not rebuild the index at export unless Section 8 says OVERRIDE 5.6",
+      "benchmarkSchema": 2
     },
     {
       "version": "0.17.90",
