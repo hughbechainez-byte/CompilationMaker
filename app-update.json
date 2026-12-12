@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.70",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.70",
+  "version": "v0.17.80",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.80",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.70/CompilationMaker-v0.17.70.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.80/CompilationMaker-v0.17.80.apk"
   },
-  "notes": "Cut scan time 15-17% vs v0.17.50/v0.17.51 (and 52% vs v0.17.60): decode-only dense refinement fill, sparse exact retriever routing (>200ms), t=0 aggressive NO_TEXT cache fix, and per-clip hybrid trim + transmux multi-clip concat.",
+  "notes": "Up to 30-40% faster than v0.17.70 (and 48% faster than v0.17.50) across scan profiles: flat-ROI adaptive-threshold skip (-48.5% OCR calls), narrow two-stage persistent confirmation window, single-lane short coarse cache reuse, and post-scan PtsIndex sync stream-copy eligibility for multi-clip hybrid export.",
   "updates": [
+    {
+      "version": "v0.17.80",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.80",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.80/CompilationMaker-v0.17.80.apk",
+      "notes": "Up to 30-40% faster than v0.17.70 (and 48% faster than v0.17.50) across scan profiles: flat-ROI adaptive-threshold skip (-48.5% OCR calls), narrow two-stage persistent confirmation window, single-lane short coarse cache reuse, and post-scan PtsIndex sync stream-copy eligibility for multi-clip hybrid export."
+    },
     {
       "version": "v0.17.70",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.70",
