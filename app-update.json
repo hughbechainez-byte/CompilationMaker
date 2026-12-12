@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.60",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.60",
+  "version": "v0.17.70",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.70",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.60/CompilationMaker-v0.17.60.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.70/CompilationMaker-v0.17.70.apk"
   },
-  "notes": "Added coarse pre-OCR 16x16 luma gating, forward-ordered refinement neighborhoods, zero-copy ARGB_8888 ML Kit recognition with reusable binarization buffers, and enabled indexed refinement on Fast/Turbo scan profiles.",
+  "notes": "Cut scan time 15-17% vs v0.17.50/v0.17.51 (and 52% vs v0.17.60): decode-only dense refinement fill, sparse exact retriever routing (>200ms), t=0 aggressive NO_TEXT cache fix, and per-clip hybrid trim + transmux multi-clip concat.",
   "updates": [
+    {
+      "version": "v0.17.70",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.70",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.70/CompilationMaker-v0.17.70.apk",
+      "notes": "Cut scan time 15-17% vs v0.17.50/v0.17.51 (and 52% vs v0.17.60): decode-only dense refinement fill, sparse exact retriever routing (>200ms), t=0 aggressive NO_TEXT cache fix, and per-clip hybrid trim + transmux multi-clip concat."
+    },
     {
       "version": "v0.17.60",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.60",
