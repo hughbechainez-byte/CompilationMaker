@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.File
+import com.hughbechainez.numberchangedetector.scanner.buildPtsIndex
 import com.hughbechainez.numberchangedetector.scanner.PtsIndex
 import com.hughbechainez.numberchangedetector.scanner.clipEdgesAreSync
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +110,30 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
             } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
             catch(failure:Exception) { exportTelemetry(org.json.JSONObject().put("mode","hybrid").put("event","fallback").put("errorType",failure.javaClass.simpleName)); progress("Hybrid trim unavailable; using exact export",57) }
         } else if (hybridExport) {
+            val exportPtsIndex = if (exactSegments.size > 1 && ptsIndex == null) {
+                val build = buildPtsIndex(context, sourceUri)
+                if (build.index != null) {
+                    exportTelemetry(
+                        org.json.JSONObject()
+                            .put("mode", "hybrid")
+                            .put("event", "pts_index_built")
+                            .put("buildMs", build.buildMs)
+                            .put("samples", build.samples)
+                            .put("keyframes", build.keyframes)
+                            .put("complete", build.complete)
+                    )
+                } else {
+                    exportTelemetry(
+                        org.json.JSONObject()
+                            .put("mode", "hybrid")
+                            .put("event", "pts_index_skipped")
+                            .put("errorType", build.errorType ?: "unknown")
+                    )
+                }
+                build.index
+            } else {
+                ptsIndex
+            }
             val jobs = planHybridConcat(exactSegments)
                 ?: error("Hybrid multi-clip export requires at least two valid segments")
             val tempDir = File(
@@ -138,7 +163,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                             .put("endMs", job.segment.endMs)
                     )
                     var streamCopied = false
-                    val edgesAreSync = ptsIndex?.let {
+                    val edgesAreSync = exportPtsIndex?.let {
                         clipEdgesAreSync(it, job.segment.startMs, job.segment.endMs)
                     } == true
                     if (edgesAreSync) {

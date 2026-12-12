@@ -9,6 +9,11 @@ import org.junit.Test
 class PtsIndexTest {
 
     @Test
+    fun scanDoesNotBuildPtsIndex() {
+        assertFalse(scanBuildsPtsIndex())
+    }
+
+    @Test
     fun completeIndexRangeMatchesLinearFilter() {
         val index = PtsIndex(
             stamps = (0 until 100).map { SampleStamp(it * 100L, it % 10 == 0) },

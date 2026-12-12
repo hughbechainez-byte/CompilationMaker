@@ -1,8 +1,77 @@
 package com.hughbechainez.numberchangedetector.scanner
 
+import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+
 data class SampleStamp(val ptsMs: Long, val sync: Boolean)
 
 data class PtsIndex(val stamps: List<SampleStamp>, val complete: Boolean)
+
+data class PtsIndexBuildResult(
+    val index: PtsIndex?,
+    val buildMs: Long,
+    val samples: Int,
+    val keyframes: Int,
+    val complete: Boolean,
+    val errorType: String? = null
+)
+
+private const val MAX_PTS_INDEX_SAMPLES = 200_000
+
+fun scanBuildsPtsIndex(): Boolean = false
+
+fun buildPtsIndex(context: Context, sourceUri: Uri): PtsIndexBuildResult {
+    val started = android.os.SystemClock.elapsedRealtime()
+    val extractor = MediaExtractor()
+    fun failure(errorType: String): PtsIndexBuildResult = PtsIndexBuildResult(
+        index = null,
+        buildMs = android.os.SystemClock.elapsedRealtime() - started,
+        samples = 0,
+        keyframes = 0,
+        complete = false,
+        errorType = errorType
+    )
+    return try {
+        extractor.setDataSource(context, sourceUri, null)
+        val track = (0 until extractor.trackCount).firstOrNull { index ->
+            extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+        } ?: return failure("missing_video_track")
+        extractor.selectTrack(track)
+        val stamps = ArrayList<SampleStamp>()
+        var complete = true
+        while (true) {
+            val sampleUs = extractor.sampleTime
+            if (sampleUs < 0L) break
+            appendPtsStamp(
+                stamps,
+                SampleStamp(
+                    ptsMs = sampleUs / 1_000L,
+                    sync = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                )
+            )
+            if (stamps.size >= MAX_PTS_INDEX_SAMPLES) {
+                val hasMore = extractor.advance() && extractor.sampleTime >= 0L
+                complete = !hasMore
+                break
+            }
+            if (!extractor.advance()) break
+        }
+        val index = PtsIndex(stamps.toList(), complete)
+        PtsIndexBuildResult(
+            index = index,
+            buildMs = android.os.SystemClock.elapsedRealtime() - started,
+            samples = index.stamps.size,
+            keyframes = index.stamps.count { it.sync },
+            complete = index.complete
+        )
+    } catch (failure: Exception) {
+        failure(failure.javaClass.simpleName)
+    } finally {
+        extractor.release()
+    }
+}
 
 internal fun appendPtsStamp(stamps: MutableList<SampleStamp>, stamp: SampleStamp) {
     val previous = stamps.lastOrNull()
