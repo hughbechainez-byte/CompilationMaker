@@ -168,3 +168,9 @@ internal object CodecFramePlanner {
         return (255 shl 24) or (red shl 16) or (green shl 8) or blue
     }
 }
+
+internal fun useCodecForExactFrame(previousExactMs: Long?, timeMs: Long): Boolean {
+    val previous = previousExactMs ?: return false
+    val gap = timeMs - previous
+    return gap in 1L..200L
+}

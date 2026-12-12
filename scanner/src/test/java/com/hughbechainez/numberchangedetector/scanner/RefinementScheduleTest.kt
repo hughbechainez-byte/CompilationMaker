@@ -31,6 +31,21 @@ class RefinementScheduleTest {
     }
 
     @Test
+    fun forwardFillRequiresDenseMedianSteps() {
+        assertFalse(prefetchForwardFill((0..4).map { it * 500L }, 0..4))
+        assertTrue(prefetchForwardFill((0..4).map { it * 33L }, 0..4))
+        assertFalse(prefetchForwardFill(listOf(0L), 0..0))
+    }
+
+    @Test
+    fun aggressiveNoTextBecomesAReusableCoarseCacheHit() {
+        assertFalse(coarseCacheHits(null, aggressive = true, aggressiveSatisfied = false))
+        assertTrue(coarseCacheHits(null, aggressive = true, aggressiveSatisfied = true))
+        assertTrue(coarseCacheHits(null, aggressive = false, aggressiveSatisfied = false))
+        assertTrue(coarseCacheHits(7, aggressive = true, aggressiveSatisfied = false))
+    }
+
+    @Test
     fun phasedForwardNeighborhoodKeepsOldBoundaryForFortyMonotonicTimelines() = runBlocking {
         for (firstTarget in 0..39) {
             val sampleTimes = (0..39).map { it * 33L }

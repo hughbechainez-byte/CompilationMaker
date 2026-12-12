@@ -74,6 +74,16 @@ class ForwardReuseTest {
     }
 }
 
+class ExactFrameRouteTest {
+    @Test
+    fun sparseOrFirstExactFramesUseRetrieverAndDenseFramesUseCodec() {
+        assertFalse(useCodecForExactFrame(null, 0L))
+        assertTrue(useCodecForExactFrame(0L, 200L))
+        assertFalse(useCodecForExactFrame(0L, 201L))
+        assertFalse(useCodecForExactFrame(1_000L, 500L))
+    }
+}
+
 class PtsMatchTest {
     @Test
     fun exactPtsToleranceAcceptsOnlyWithinNineHundredNinetyNineMicroseconds() {

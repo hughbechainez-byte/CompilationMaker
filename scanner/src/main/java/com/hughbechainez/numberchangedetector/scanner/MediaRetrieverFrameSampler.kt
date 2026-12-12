@@ -50,7 +50,8 @@ class MediaRetrieverFrameSampler(
         val sourceHeight = if (portraitRotation) metadata.encodedWidth else metadata.encodedHeight
         val width = targetWidthPx.coerceAtLeast(64)
         val height = max(1, (sourceHeight.toFloat() * width / sourceWidth).toInt())
-        val tryCodec = indexed && exactPresentationTime && !codecDisabled
+        val tryCodec = indexed && exactPresentationTime && !codecDisabled &&
+            useCodecForExactFrame(previousExactMs, safeTimeMs)
         if (tryCodec) {
             var decoder = codecSampler
             try {
@@ -62,6 +63,7 @@ class MediaRetrieverFrameSampler(
                 addCodecDiagnostics(decoder.drainDiagnosticMetrics())
                 if (decoded != null) {
                     consecutiveCodecHardFailures = 0
+                    previousExactMs = safeTimeMs
                     return@withContext decoded
                 }
             } catch (cancelled: CancellationException) {
@@ -92,7 +94,12 @@ class MediaRetrieverFrameSampler(
             } else {
                 retriever.getFrameAtTime(safeTimeMs * 1_000L, option)
             }
-        }.getOrNull() ?: return@withContext null
+        }.getOrNull() ?: run {
+            if (exactPresentationTime) previousExactMs = safeTimeMs
+            return@withContext null
+        }
+
+        if (exactPresentationTime) previousExactMs = safeTimeMs
 
         FrameSample(
             requestedTimeMs = safeTimeMs,
@@ -103,6 +110,7 @@ class MediaRetrieverFrameSampler(
     }
 
     private var indexed = false
+    private var previousExactMs: Long? = null
     private var codecSampler: PersistentCodecSampler? = null
     private var codecDisabled = false
     private var consecutiveCodecHardFailures = 0

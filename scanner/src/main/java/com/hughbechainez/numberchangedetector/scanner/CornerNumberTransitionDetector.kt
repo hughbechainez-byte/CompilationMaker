@@ -28,6 +28,7 @@ class CornerNumberTransitionDetector(
         val targetFrameWidthPx: Int,
         val coarseCache: HashMap<Long, DigitEvidence> = HashMap(),
         val exactCache: HashMap<Long, DigitEvidence> = HashMap(),
+        val aggressiveSatisfied: MutableSet<Long> = HashSet(),
         val pixels: RoiRecognitionCache = RoiRecognitionCache(),
         val owned: Boolean = true
     ) : AutoCloseable {
@@ -111,19 +112,30 @@ class CornerNumberTransitionDetector(
                     val safeTime = timeMs.coerceIn(0L, metadata.durationMs)
                     val cache = if (exactPresentationTime) lane.exactCache else lane.coarseCache
                     val cached = cache[safeTime]
-                    if (cached != null && (cached.parsedNumber != null || !aggressive)) {
+                    val cacheHit = cached != null && if (exactPresentationTime) {
+                        cached.parsedNumber != null || !aggressive
+                    } else {
+                        coarseCacheHits(
+                            parsedNumber = cached.parsedNumber,
+                            aggressive = aggressive,
+                            aggressiveSatisfied = safeTime in lane.aggressiveSatisfied
+                        )
+                    }
+                    if (cacheHit) {
+                        val cachedEvidence = cached ?: error("cache hit without cached evidence")
+                        if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
                         prefetchedFrame?.close()
                         emitCore(
                             CoreActivityEvent(
                                 CoreActivityStage.OCR,
                                 "cache-hit",
-                                "reusing ${cached.status} value=${cached.parsedNumber ?: "none"}",
+                                "reusing ${cachedEvidence.status} value=${cachedEvidence.parsedNumber ?: "none"}",
                                 requestedTimeMs = safeTime,
-                                actualFramePtsMs = cached.actualFramePtsMs
+                                actualFramePtsMs = cachedEvidence.actualFramePtsMs
                             )
                         )
                         count("timestampCacheHits")
-                        return cached
+                        return cachedEvidence
                     }
 
                     emitCore(
@@ -173,6 +185,7 @@ class CornerNumberTransitionDetector(
                             )
                             count("missingFrames")
                             cache[safeTime] = it
+                            if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
                         }
                     if (prefetchedFrame == null) {
                         count(if(frame.provider=="mediaCodec") "mediaCodecFrames" else "retrieverFrames")
@@ -215,7 +228,10 @@ class CornerNumberTransitionDetector(
                                         actualFramePtsMs = frame.presentationTimeMs.takeIf { exactPresentationTime },
                                         branch = if (samePixels != null) "identical-roi" else "confirmed-coarse-overlay",
                                         elapsedMs = 0
-                                    ).also { cache[safeTime] = it }
+                                    ).also {
+                                        cache[safeTime] = it
+                                        if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
+                                    }
                                 }
                             }
                             val prepareStarted=now()
@@ -255,6 +271,7 @@ class CornerNumberTransitionDetector(
                                     val previousThumb = lane.lastCoarseThumb
                                     if (previousCanGate && preOcrShouldSkip(previousThumb, currentCoarseThumb, false)) {
                                         count("preOcrGateSkips")
+                                        if (aggressive) lane.aggressiveSatisfied += safeTime
                                         return previousEvidence!!.copy(
                                             requestedTimeMs = safeTime,
                                             actualFramePtsMs = frame.presentationTimeMs,
@@ -318,6 +335,7 @@ class CornerNumberTransitionDetector(
                                 }
                                 return digitEvidence.also {
                                     cache[safeTime] = it
+                                    if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
                                     if (reusePixels) {
                                         lane.pixels.remember(it)
                                         coarseOverlays.observe(shape, it)
@@ -800,7 +818,7 @@ class CornerNumberTransitionDetector(
         }
 
             val fillRange = forwardFillRange(low, high, sampleTimes.lastIndex)
-            for (index in fillRange) {
+            if (prefetchForwardFill(sampleTimes, fillRange)) for (index in fillRange) {
                 val time = sampleTimes[index]
                 if (observed.containsKey(time) || prefetchedFrames.containsKey(time)) continue
                 emitCore(
@@ -944,3 +962,9 @@ class CornerNumberTransitionDetector(
         const val FIRST_STATE_CONFIRMATION_WINDOW_MS = 1_000L
     }
 }
+
+internal fun coarseCacheHits(
+    parsedNumber: Int?,
+    aggressive: Boolean,
+    aggressiveSatisfied: Boolean
+): Boolean = parsedNumber != null || !aggressive || aggressiveSatisfied
