@@ -336,8 +336,10 @@ class CornerNumberTransitionDetector(
                                     lane.lastCoarseHeight = prepared.height
                                 }
                                 return digitEvidence.also {
-                                    cache[safeTime] = it
-                                    if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
+                                    if (!exactPresentationTime || exactProbeCacheable(it.status)) {
+                                        cache[safeTime] = it
+                                        if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
+                                    }
                                     if (reusePixels) {
                                         lane.pixels.remember(it)
                                         coarseOverlays.observe(shape, it)
@@ -780,114 +782,105 @@ class CornerNumberTransitionDetector(
 
         val observed = LinkedHashMap<Long, DigitEvidence>()
         val prefetchedFrames = LinkedHashMap<Long, FrameSample>()
-        suspend fun valueAt(index: Int): Int? {
+        val boundaryProbes = BoundaryProbeMemo<Long>(bracket.toNumber)
+        suspend fun valueAt(index: Int): BoundaryRead? {
             val time = sampleTimes[index]
-            observed[time]?.let { return it.parsedNumber }
-            emitCore(
-                CoreActivityEvent(
-                    CoreActivityStage.PTS_CONFIRMATION,
-                    "sample",
-                    "candidate=$candidateIndex/$candidateCount index=$index/${sampleTimes.lastIndex}",
-                    requestedTimeMs = time,
-                    actualFramePtsMs = time
-                )
-            )
-            val evidence = recognize(time, true, true, prefetchedFrames.remove(time))
-            observed[time] = evidence
-            emitCore(
-                CoreActivityEvent(
-                    CoreActivityStage.PTS_CONFIRMATION,
-                    "observed",
-                    "candidate=$candidateIndex/$candidateCount index=$index value=${evidence.parsedNumber ?: "none"} status=${evidence.status}",
-                    requestedTimeMs = time,
-                    actualFramePtsMs = evidence.actualFramePtsMs ?: time
-                )
-            )
-            return evidence.parsedNumber
-        }
-
-        try {
-            var low = 0
-            var high = sampleTimes.lastIndex
-            while (refinementBinaryShouldContinue(low, high, sampleTimes)) {
-            val middle = low + (high - low) / 2
-            emitCore(
-                CoreActivityEvent(
-                    CoreActivityStage.BINARY_SEARCH,
-                    "probe",
-                    "candidate=$candidateIndex/$candidateCount low=$low mid=$middle high=$high target=${bracket.toNumber}",
-                    requestedTimeMs = sampleTimes[middle],
-                    actualFramePtsMs = sampleTimes[middle]
-                )
-            )
-            val wasCached = observed.containsKey(sampleTimes[middle])
-            if (!wasCached) countMetric("refinementBinaryProbes", 1L)
-            if (valueAt(middle) == bracket.toNumber) high = middle else low = middle + 1
-        }
-
-            val fillRange = forwardFillRange(low, high, sampleTimes.lastIndex)
-            if (prefetchForwardFill(sampleTimes, fillRange)) for (index in fillRange) {
-                val time = sampleTimes[index]
-                if (observed.containsKey(time) || prefetchedFrames.containsKey(time)) continue
-                emitCore(
-                    CoreActivityEvent(
-                        CoreActivityStage.FRAME_FETCH,
-                        "forward-fill",
-                        "candidate=$candidateIndex/$candidateCount index=$index/${sampleTimes.lastIndex}",
-                        requestedTimeMs = time
-                    )
-                )
-                val decodeStarted = android.os.SystemClock.elapsedRealtime()
-                countMetric("exactFrameRequests", 1L)
-                val frame = try {
-                    sampler.frameAt(time, targetFrameWidthPx, exactPresentationTime = true)
-                } finally {
-                    countMetric("frameFetchWorkMs", android.os.SystemClock.elapsedRealtime() - decodeStarted)
-                    (sampler as? MediaRetrieverFrameSampler)
-                        ?.consumeCodecDiagnosticMetrics()
-                        ?.forEach { (key, value) -> countMetric(key, value) }
-                }
-                if (frame != null) {
-                    prefetchedFrames[time] = frame
-                    countMetric("refinementForwardFills", 1L)
-                    countMetric(if(frame.provider == "mediaCodec") "mediaCodecFrames" else "retrieverFrames", 1L)
-                    if (frame.codecAttempted) countMetric("mediaCodecAttempts", 1L)
-                    if (frame.codecAttempted && frame.provider != "mediaCodec") countMetric("mediaCodecFallbackFrames", 1L)
-                    countDecodedFrame()
-                }
-            }
-
-            while (low < high) {
-                val middle = low + (high - low) / 2
-                val wasCached = observed.containsKey(sampleTimes[middle])
-                if (!wasCached) countMetric("refinementBinaryProbes", 1L)
-                if (valueAt(middle) == bracket.toNumber) high = middle else low = middle + 1
-            }
-
-            suspend fun findPersistentIn(range: IntRange): Int? = findFirstPersistentTargetIndex(
-                searchStart = range.first,
-                searchEnd = range.last,
-                sourceLastIndex = sampleTimes.lastIndex,
-                targetNumber = bracket.toNumber,
-                groupNegativeProbes = groupedConfirmation
-            ) { index ->
+            return boundaryProbes.probe(time) { attempt ->
+                currentCoroutineContext().ensureActive()
                 emitCore(
                     CoreActivityEvent(
                         CoreActivityStage.PTS_CONFIRMATION,
-                        "neighborhood",
-                        "candidate=$candidateIndex/$candidateCount index=$index range=$range",
-                        requestedTimeMs = sampleTimes[index],
-                        actualFramePtsMs = sampleTimes[index]
+                        "sample",
+                        "candidate=$candidateIndex/$candidateCount index=$index/${sampleTimes.lastIndex} attempt=$attempt",
+                        requestedTimeMs = time,
+                        actualFramePtsMs = time
                     )
                 )
-                valueAt(index)
+                val supplied = if (attempt == 0) prefetchedFrames.remove(time) else null
+                val evidence = recognize(time, true, true, supplied)
+                if (exactProbeCacheable(evidence.status)) observed[time] = evidence
+                emitCore(
+                    CoreActivityEvent(
+                        CoreActivityStage.PTS_CONFIRMATION,
+                        "observed",
+                        "candidate=$candidateIndex/$candidateCount index=$index value=${evidence.parsedNumber ?: "none"} status=${evidence.status} attempt=$attempt",
+                        requestedTimeMs = time,
+                        actualFramePtsMs = evidence.actualFramePtsMs ?: time
+                    )
+                )
+                evidence.status to evidence.parsedNumber
             }
+        }
 
-            val confirmationRanges = persistentConfirmationRanges(low, sampleTimes.lastIndex)
-            val boundaryIndex = findPersistentIn(confirmationRanges.first())
-                ?: confirmationRanges.getOrNull(1)?.let { findPersistentIn(it) }
-                ?: return null
-
+        try {
+            val boundaryIndex = locateRefinedBoundary(
+                sampleCount = sampleTimes.size,
+                sourceLastIndex = sampleTimes.lastIndex,
+                groupNegativeProbes = groupedConfirmation,
+                binaryShouldContinue = { low, high ->
+                    refinementBinaryShouldContinue(low, high, sampleTimes)
+                },
+                confirmationRanges = ::persistentConfirmationRanges,
+                probe = { index -> valueAt(index) },
+                beforeBinaryRead = { middle, low, high, coarse ->
+                    if (coarse) {
+                        emitCore(
+                            CoreActivityEvent(
+                                CoreActivityStage.BINARY_SEARCH,
+                                "probe",
+                                "candidate=$candidateIndex/$candidateCount low=$low mid=$middle high=$high target=${bracket.toNumber}",
+                                requestedTimeMs = sampleTimes[middle],
+                                actualFramePtsMs = sampleTimes[middle]
+                            )
+                        )
+                    }
+                    if (!observed.containsKey(sampleTimes[middle])) countMetric("refinementBinaryProbes", 1L)
+                },
+                betweenPasses = { low, high ->
+                    val fillRange = forwardFillRange(low, high, sampleTimes.lastIndex)
+                    if (prefetchForwardFill(sampleTimes, fillRange)) for (index in fillRange) {
+                        val time = sampleTimes[index]
+                        if (observed.containsKey(time) || prefetchedFrames.containsKey(time)) continue
+                        emitCore(
+                            CoreActivityEvent(
+                                CoreActivityStage.FRAME_FETCH,
+                                "forward-fill",
+                                "candidate=$candidateIndex/$candidateCount index=$index/${sampleTimes.lastIndex}",
+                                requestedTimeMs = time
+                            )
+                        )
+                        val decodeStarted = android.os.SystemClock.elapsedRealtime()
+                        countMetric("exactFrameRequests", 1L)
+                        val frame = try {
+                            sampler.frameAt(time, targetFrameWidthPx, exactPresentationTime = true)
+                        } finally {
+                            countMetric("frameFetchWorkMs", android.os.SystemClock.elapsedRealtime() - decodeStarted)
+                            (sampler as? MediaRetrieverFrameSampler)
+                                ?.consumeCodecDiagnosticMetrics()
+                                ?.forEach { (key, value) -> countMetric(key, value) }
+                        }
+                        if (frame != null) {
+                            prefetchedFrames[time] = frame
+                            countMetric("refinementForwardFills", 1L)
+                            countMetric(if(frame.provider == "mediaCodec") "mediaCodecFrames" else "retrieverFrames", 1L)
+                            if (frame.codecAttempted) countMetric("mediaCodecAttempts", 1L)
+                            if (frame.codecAttempted && frame.provider != "mediaCodec") countMetric("mediaCodecFallbackFrames", 1L)
+                            countDecodedFrame()
+                        }
+                    }
+                },
+                beforeConfirmationProbe = { index, range ->
+                    emitCore(
+                        CoreActivityEvent(
+                            CoreActivityStage.PTS_CONFIRMATION,
+                            "neighborhood",
+                            "candidate=$candidateIndex/$candidateCount index=$index range=$range",
+                            requestedTimeMs = sampleTimes[index],
+                            actualFramePtsMs = sampleTimes[index]
+                        )
+                    )
+                }
+            ) ?: return null
             val boundaryMs = sampleTimes[boundaryIndex]
             if (boundaryMs !in bracket.startMs..bracket.endMs) return null
             val actualBoundaryPtsMs = observed[boundaryMs]?.actualFramePtsMs ?: return null
