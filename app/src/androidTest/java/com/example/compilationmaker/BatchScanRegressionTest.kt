@@ -12,8 +12,11 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.widget.TextView
+import android.view.View
 import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.view.inspector.WindowInspectorCompat
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
@@ -178,19 +181,75 @@ class BatchScanRegressionTest {
             Intents.intending(hasAction(Intent.ACTION_OPEN_DOCUMENT)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK,intent))
             onView(withId(R.id.selectButton)).perform(click())
         }
-        fun openEditor() {
-            onView(withId(R.id.menuButton)).perform(click())
-            onView(androidx.test.espresso.matcher.ViewMatchers.withText("Change scan area")).perform(click())
-            val deadline = SystemClock.elapsedRealtime() + 30_000
-            while (true) {
-                var ready = false
-                onView(withId(android.R.id.button1)).check { v,_ -> ready = v.isEnabled }
-                if (ready) break
-                check(SystemClock.elapsedRealtime() < deadline) { "Preview did not load" }
+        fun containsScanArea(root: View): Boolean {
+            if (root is ScanAreaView) return true
+            if (root !is android.view.ViewGroup) return false
+            for (index in 0 until root.childCount) {
+                if (containsScanArea(root.getChildAt(index))) return true
+            }
+            return false
+        }
+        fun windowSample(scenario: ActivityScenario<MainActivity>): String {
+            val sample = StringBuilder()
+            scenario.onActivity { activity ->
+                sample.append("state=").append(activity.lifecycle.currentState)
+                sample.append(" hasFocus=").append(activity.hasWindowFocus())
+                sample.append(" currentFocus=").append(activity.currentFocus?.javaClass?.simpleName ?: "none")
+                sample.append(" selected=").append(activity.findViewById<TextView>(R.id.selectedVideo).text)
+                sample.append(" processEnabled=").append(activity.findViewById<View>(R.id.processButton).isEnabled)
+                val windows = WindowInspectorCompat.getGlobalWindowViews()
+                sample.append(" windows=").append(windows.size)
+                windows.forEachIndexed { index, root ->
+                    val positive = root.findViewById<View>(android.R.id.button1)
+                    sample.append(" [").append(index)
+                    sample.append(" attached=").append(root.isAttachedToWindow)
+                    sample.append(" shown=").append(root.isShown)
+                    sample.append(" focus=").append(root.hasWindowFocus())
+                    sample.append(" scan=").append(containsScanArea(root))
+                    sample.append(" positiveEnabled=").append(positive?.isEnabled)
+                    sample.append("]")
+                }
+            }
+            return sample.toString()
+        }
+        fun pickedReady(scenario: ActivityScenario<MainActivity>, stem: String): Boolean {
+            var ready = false
+            scenario.onActivity { activity ->
+                val text = activity.findViewById<TextView>(R.id.selectedVideo).text?.toString().orEmpty()
+                ready = text.contains(stem) && activity.findViewById<View>(R.id.processButton).isEnabled
+            }
+            return ready
+        }
+        fun editorReady(scenario: ActivityScenario<MainActivity>): Boolean {
+            var ready = false
+            scenario.onActivity {
+                ready = WindowInspectorCompat.getGlobalWindowViews().any { root ->
+                    val positive = root.findViewById<View>(android.R.id.button1)
+                    root.isAttachedToWindow && root.isShown && root.hasWindowFocus() &&
+                        containsScanArea(root) && positive?.isEnabled == true
+                }
+            }
+            return ready
+        }
+        fun awaitReady(scenario: ActivityScenario<MainActivity>, limitMs: Long, failure: String, ready: () -> Boolean) {
+            val deadline = SystemClock.elapsedRealtime() + limitMs
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (ready()) return
                 SystemClock.sleep(100)
             }
+            error("$failure ${windowSample(scenario)}")
         }
-        val areaView = onView(androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom(ScanAreaView::class.java))
+        fun awaitPicked(scenario: ActivityScenario<MainActivity>, name: String) {
+            awaitReady(scenario, 10_000, "Picker result was not ready.") {
+                pickedReady(scenario, name.substringBefore('.'))
+            }
+        }
+        fun openEditor(scenario: ActivityScenario<MainActivity>) {
+            onView(withId(R.id.menuButton)).perform(click())
+            onView(withText("Change scan area")).perform(click())
+            awaitReady(scenario, 30_000, "Scan area dialog did not settle.") { editorReady(scenario) }
+        }
+        val areaView = onView(androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom(ScanAreaView::class.java)).inRoot(isDialog())
         val point = { fx: Float, fy: Float -> androidx.test.espresso.action.CoordinatesProvider { v ->
             val xy = IntArray(2)
             v.getLocationOnScreen(xy)
@@ -203,18 +262,20 @@ class BatchScanRegressionTest {
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 pick("Batch_Match.mp4")
+                awaitPicked(scenario, "Batch_Match.mp4")
                 onView(withId(R.id.processButton)).check { v,_ -> assertTrue(v.isEnabled) }
-                openEditor()
+                openEditor(scenario)
                 draw(.30f,.58f)
-                onView(withId(android.R.id.button1)).perform(click())
+                onView(withText("Use this area")).inRoot(isDialog()).perform(click())
                 val changed = areas.load(null)
                 assertNotEquals(original,changed)
                 scenario.recreate()
                 pick("Batch_Empty.mp4")
-                openEditor()
+                awaitPicked(scenario, "Batch_Empty.mp4")
+                openEditor(scenario)
                 areaView.check { v,_ -> assertEquals(changed,(v as ScanAreaView).area) }
                 draw(.65f,.86f)
-                onView(withId(android.R.id.button2)).perform(click())
+                onView(withText("Cancel")).inRoot(isDialog()).perform(click())
                 assertEquals(changed,areas.load(null))
             }
         } finally { areas.save(original) }
