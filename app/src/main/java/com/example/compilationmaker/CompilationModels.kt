@@ -94,6 +94,23 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
 
         val exactSegments = mergeOverlapping(segments.sortedBy { it.startMs })
         val expectedDurationMs = expectedCompilationDurationMs(exactSegments)
+        fun recordVerified(
+            result: org.json.JSONObject,
+            counts: ExportTelemetry.ClipCounts,
+            inputToOutputVideoMethod: String = result.optString("actualVideoMethod", "unknown")
+        ) {
+            runCatching {
+                exportTelemetry(
+                    org.json.JSONObject(result.toString())
+                        .put("event", "verified_final_export")
+                        .put("scope", "final")
+                        .put("lastStageVideoMethod", result.optString("actualVideoMethod", "unknown"))
+                        .put("actualVideoMethod", inputToOutputVideoMethod)
+                        .put("streamCopyClips", counts.copied)
+                        .put("hybridTrimClips", counts.mixed)
+                )
+            }
+        }
         AppLog.i(
             context,
             tag,
@@ -103,9 +120,10 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
 
         if (hybridExport && exactSegments.size == 1) {
             try {
-                Media3CompilationExporter(context).export(sourceUri,exactSegments,output,hybrid=true,telemetry=exportTelemetry,progress=progress)
+                val details = Media3CompilationExporter(context).export(sourceUri,exactSegments,output,hybrid=true,telemetry=exportTelemetry,progress=progress)
                 val candidate=verifyCompilationOutput(output)
                 check(kotlin.math.abs(candidate.durationMs-expectedDurationMs)<=2_000L)
+                recordVerified(details, ExportTelemetry.directCounts(details, exactSegments.size))
                 return@withContext candidate
             } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
             catch(failure:Exception) { exportTelemetry(org.json.JSONObject().put("mode","hybrid").put("event","fallback").put("errorType",failure.javaClass.simpleName)); progress("Hybrid trim unavailable; using exact export",57) }
@@ -141,6 +159,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                 "hybrid-clips/${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}"
             ).apply { mkdirs() }
             val tempFiles = jobs.map { File(tempDir, it.fileName) }
+            val clipDetails = mutableListOf<org.json.JSONObject>()
             var lastHybridProgress = 57
             fun showHybridProgress(message: String, percent: Int) {
                 val monotonic = percent.coerceAtLeast(lastHybridProgress).coerceIn(0, 100)
@@ -168,11 +187,12 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                     } == true
                     if (edgesAreSync) {
                         try {
-                            Media3CompilationExporter(context).export(
+                            val copyDetails = Media3CompilationExporter(context).export(
                                 sourceUri,
                                 listOf(job.segment),
                                 tempFiles[index],
                                 streamCopy = true,
+                                scope = "clip",
                                 telemetry = exportTelemetry
                             ) { message, exporterPercent ->
                                 showHybridProgress(
@@ -185,12 +205,17 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                                 "Stream-copy clip ${index + 1} duration mismatch"
                             }
                             streamCopied = true
+                            clipDetails += copyDetails
+                            val actualVideoMethod = copyDetails.optString("actualVideoMethod", "unknown")
                             exportTelemetry(
                                 org.json.JSONObject()
                                     .put("mode", "stream_copy")
-                                    .put("event", "stream_copy_clip_completed")
+                                    .put("event", if (actualVideoMethod == "copy") "stream_copy_clip_completed" else "stream_copy_clip_method_mismatch")
                                     .put("index", index)
                                     .put("count", jobs.size)
+                                    .put("actualVideoMethod", actualVideoMethod)
+                                    .put("videoEncoderName", copyDetails.optString("videoEncoderName"))
+                                    .put("videoConversionProcessName", copyDetails.optString("videoConversionProcessName"))
                             )
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
@@ -209,11 +234,12 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                         try {
                             val base = 60 + (index * 30 / jobs.size)
                             val span = maxOf(1, 30 / jobs.size)
-                            Media3CompilationExporter(context).export(
+                            val trimDetails = Media3CompilationExporter(context).export(
                                 sourceUri,
                                 listOf(job.segment),
                                 tempFiles[index],
                                 hybrid = true,
+                                scope = "clip",
                                 telemetry = exportTelemetry
                             ) { message, exporterPercent ->
                                 showHybridProgress(
@@ -224,9 +250,11 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                             check(tempFiles[index].isFile && tempFiles[index].length() > 0L) {
                                 "Hybrid clip ${index + 1} was not written"
                             }
+                            clipDetails += trimDetails
                             exportTelemetry(
                                 org.json.JSONObject()
                                     .put("mode", "hybrid")
+                                    .put("actualVideoMethod", trimDetails.optString("actualVideoMethod", "unknown"))
                                     .put("event", "hybrid_trim_clip_completed")
                                     .put("index", index)
                                     .put("count", jobs.size)
@@ -247,7 +275,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                     )
                 }
 
-                try {
+                val concatDetails = try {
                     Media3CompilationExporter(context).concatTransmux(
                         tempFiles,
                         output,
@@ -282,6 +310,11 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                         .put("event", "hybrid_concat_completed")
                         .put("count", jobs.size)
                 )
+                recordVerified(
+                    concatDetails,
+                    ExportTelemetry.concatCounts(concatDetails, clipDetails),
+                    ExportTelemetry.concatOutcome(concatDetails, clipDetails)
+                )
                 tempDir.deleteRecursively()
                 return@withContext candidate
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -311,14 +344,15 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
         }
         if (fastExport) {
             try {
-                Media3CompilationExporter(context).export(sourceUri,exactSegments,output,streamCopy=true,telemetry=exportTelemetry,progress=progress)
+                val details = Media3CompilationExporter(context).export(sourceUri,exactSegments,output,streamCopy=true,telemetry=exportTelemetry,progress=progress)
                 val candidate = verifyCompilationOutput(output)
                 check(kotlin.math.abs(candidate.durationMs-expectedDurationMs)<=2_000L) { "Stream copy duration mismatch" }
+                recordVerified(details, ExportTelemetry.directCounts(details, exactSegments.size))
                 return@withContext candidate
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { exportTelemetry(org.json.JSONObject().put("mode","stream_copy").put("event","fallback").put("errorType",failure.javaClass.simpleName)); progress("Stream copy unavailable; falling back to exact export",57) }
         }
-        Media3CompilationExporter(context).export(sourceUri, exactSegments, output, telemetry=exportTelemetry) { message, percent ->
+        val exactDetails = Media3CompilationExporter(context).export(sourceUri, exactSegments, output, telemetry=exportTelemetry) { message, percent ->
             progress(message, percent)
         }
 
@@ -327,6 +361,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
         check(durationDeltaMs <= 2_000L) {
             "Export duration ${verified.durationMs}ms differs from exact clip plan ${expectedDurationMs}ms by ${durationDeltaMs}ms"
         }
+        recordVerified(exactDetails, ExportTelemetry.directCounts(exactDetails, exactSegments.size))
         progress("Compilation ready to save", 94)
         verified
     }

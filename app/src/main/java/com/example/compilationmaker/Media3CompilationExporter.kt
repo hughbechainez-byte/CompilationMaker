@@ -34,9 +34,10 @@ internal class Media3CompilationExporter(context: Context) {
         output: File,
         streamCopy: Boolean = false,
         hybrid: Boolean = false,
+        scope: String = "composition",
         telemetry: (org.json.JSONObject) -> Unit = {},
         progress: (message: String, percent: Int) -> Unit
-    ) {
+    ): org.json.JSONObject {
         require(segments.isNotEmpty()) { "No segments to export" }
         require(segments.all { it.startMs >= 0L && it.endMs > it.startMs }) {
             "Every export segment must have positive duration"
@@ -51,7 +52,8 @@ internal class Media3CompilationExporter(context: Context) {
         fun event(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
             runCatching { telemetry(extra.put("mode",mode).put("event",kind).put("elapsedMs",android.os.SystemClock.elapsedRealtime()-started)) }
         }
-        event("started")
+        event("started", org.json.JSONObject().put("requestedMode", mode).put("scope", scope))
+        val completed = org.json.JSONObject()
         suspendCancellableCoroutine { continuation ->
             val handler = Handler(Looper.getMainLooper())
             var transformer: Transformer? = null
@@ -63,7 +65,7 @@ internal class Media3CompilationExporter(context: Context) {
             }
 
             fun finishWithFailure(failure: Throwable, cancelTransformer: Boolean) {
-                event("failure",org.json.JSONObject().put("errorType",failure.javaClass.simpleName))
+                event("failure",org.json.JSONObject().put("errorType",failure.javaClass.simpleName).put("scope",scope))
                 stopProgressTicker()
                 val activeTransformer = transformer
                 transformer = null
@@ -76,7 +78,10 @@ internal class Media3CompilationExporter(context: Context) {
             }
 
             continuation.invokeOnCancellation {
-                event("cancelled")
+                event(
+                    "cancelled",
+                    org.json.JSONObject().put("cancellationOrigin", "export_coroutine").put("scope", scope)
+                )
                 handler.post {
                     stopProgressTicker()
                     val activeTransformer = transformer
@@ -118,6 +123,15 @@ internal class Media3CompilationExporter(context: Context) {
                                 for(name in listOf("durationMs","fileSizeBytes","videoFrameCount","averageVideoBitrate","averageAudioBitrate","videoEncoderName","audioEncoderName","videoMimeType","audioMimeType","videoConversionProcess","audioConversionProcess","optimizationResult","width","height","channelCount","sampleRate")) runCatching {
                                     val value=exportResult.javaClass.getField(name).get(exportResult)
                                     if(value!=null) details.put(name,value)
+                                }
+                                details.put("videoConversionProcess", exportResult.videoConversionProcess)
+                                    .put("audioConversionProcess", exportResult.audioConversionProcess)
+                                    .put("optimizationResult", exportResult.optimizationResult)
+                                ExportTelemetry.annotate(details, mode, scope)
+                                val names = details.keys()
+                                while (names.hasNext()) {
+                                    val key = names.next()
+                                    completed.put(key, details.get(key))
                                 }
                                 event("completed",details)
                                 progress("Media3 export complete", 95)
@@ -180,6 +194,7 @@ internal class Media3CompilationExporter(context: Context) {
                 }
             }
         }
+        return completed
     }
 
     suspend fun concatTransmux(
@@ -187,7 +202,7 @@ internal class Media3CompilationExporter(context: Context) {
         output: File,
         telemetry: (org.json.JSONObject) -> Unit = {},
         progress: (message: String, percent: Int) -> Unit
-    ) {
+    ): org.json.JSONObject {
         require(clips.size >= 2) { "At least two clips are required for concat" }
         require(clips.all { it.isFile && it.length() > 0L }) { "Every hybrid clip must be readable" }
         output.parentFile?.mkdirs()
@@ -204,7 +219,8 @@ internal class Media3CompilationExporter(context: Context) {
                 )
             }
         }
-        event("started", org.json.JSONObject().put("count", clips.size))
+        event("started", org.json.JSONObject().put("count", clips.size).put("scope", "concat"))
+        val completed = org.json.JSONObject()
         suspendCancellableCoroutine { continuation ->
             val handler = Handler(Looper.getMainLooper())
             var transformer: Transformer? = null
@@ -253,7 +269,16 @@ internal class Media3CompilationExporter(context: Context) {
                             stopProgressTicker()
                             transformer = null
                             if (!continuation.isActive) return
-                            event("completed", org.json.JSONObject().put("count", clips.size))
+                            val details = org.json.JSONObject().put("count", clips.size)
+                                .put("videoConversionProcess", exportResult.videoConversionProcess)
+                                .put("audioConversionProcess", exportResult.audioConversionProcess)
+                                .put("videoEncoderName", exportResult.videoEncoderName)
+                                .put("audioEncoderName", exportResult.audioEncoderName)
+                                .put("optimizationResult", exportResult.optimizationResult)
+                                .put("fileSizeBytes", exportResult.fileSizeBytes)
+                            ExportTelemetry.annotate(details, "hybrid_concat", "concat")
+                            for (key in details.keys()) completed.put(key, details.get(key))
+                            event("completed", details)
                             progress("Hybrid concat complete", 95)
                             continuation.resume(Unit)
                         }
@@ -303,5 +328,6 @@ internal class Media3CompilationExporter(context: Context) {
                 }
             }
         }
+        return completed
     }
 }

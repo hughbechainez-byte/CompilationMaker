@@ -1,0 +1,86 @@
+package com.example.compilationmaker
+
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Run only with the generated 60-frame-GOP fixture staged in disposable Android QA. */
+@RunWith(AndroidJUnit4::class)
+class ExportTelemetryInstrumentationTest {
+    @Test fun exactAndRequestedCopyReportVerifiedFinalTracks() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val runId = UUID.randomUUID()
+        val source = File(context.cacheDir, "qa-source-$runId.mp4")
+        val outputDir = File(context.filesDir, "compilations").apply { mkdirs() }
+        val exact = File(outputDir, "qa-exact-$runId.mp4")
+        val copy = File(outputDir, "qa-copy-$runId.mp4")
+        try {
+            val fd = instrumentation.uiAutomation.executeShellCommand(
+                "cat /data/local/tmp/CompilationQA/synthetic-exact-gop60.mp4"
+            )
+            val copied = ParcelFileDescriptor.AutoCloseInputStream(fd).use { input ->
+                source.outputStream().use { input.copyTo(it) }
+            }
+            assertTrue("The generated test fixture must be staged", copied > 1_000_000L)
+            runBlocking {
+                withTimeout(90_000) {
+                    VideoCompilationEngine(context).use { engine ->
+                        suspend fun run(requestCopy: Boolean, file: File): Pair<VerifiedCompilationOutput, JSONObject> {
+                            val events = mutableListOf<JSONObject>()
+                            val result = engine.renderCompilation(
+                                sourceUri = Uri.fromFile(source),
+                                segments = listOf(SegmentWindow(1_000L, 3_000L)),
+                                quality = ExportQuality.Medium,
+                                format = ExportFormat.Mp4,
+                                transitionStyle = TransitionStyle.Instant,
+                                outputFile = file,
+                                fastExport = requestCopy,
+                                exportTelemetry = { events += it },
+                                progress = { _, _ -> }
+                            )
+                            assertEquals(1, events.count { it.optString("event") == "verified_final_export" })
+                            if (requestCopy) assertTrue(events.any {
+                                it.optString("mode") == "stream_copy" && it.optString("event") == "started"
+                            })
+                            return result to events.single { it.optString("event") == "verified_final_export" }
+                        }
+
+                        val (exactOutput, exactEvent) = run(false, exact)
+                        assertTrue("Exact output duration", kotlin.math.abs(exactOutput.durationMs - 2_000L) <= 50)
+                        assertEquals("exact", exactEvent.getString("requestedMode"))
+                        assertEquals("transcoded", exactEvent.getString("actualVideoMethod"))
+                        assertEquals(0, exactEvent.getInt("streamCopyClips"))
+
+                        val (copyOutput, copyEvent) = run(true, copy)
+                        assertTrue("Copy-request output duration", kotlin.math.abs(copyOutput.durationMs - 2_000L) <= 50)
+                        assertEquals("final", copyEvent.getString("scope"))
+                        assertTrue(copyEvent.getString("requestedMode") in setOf("stream_copy", "exact"))
+                        val finalMethod = copyEvent.getString("actualVideoMethod")
+                        assertEquals(if (finalMethod == "copy") 1 else 0, copyEvent.getInt("streamCopyClips"))
+                        if (finalMethod == "copy") {
+                            assertTrue(copyEvent.optString("videoEncoderName").isBlank())
+                            assertFalse(copyEvent.getBoolean("encoderInvokedDespiteCopyRequest"))
+                        }
+                    }
+                }
+            }
+        } finally {
+            // Remove only app-private copies created by this test.
+            exact.delete()
+            copy.delete()
+            source.delete()
+        }
+    }
+}

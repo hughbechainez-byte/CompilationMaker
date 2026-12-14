@@ -508,7 +508,11 @@ class CompilationWorker(
             Result.success(resultBuilder.putAll(result)
                 .putString(CompletionAutomation.KEY_COMPLETION_STATUS,autoStatus).build())
         } catch (cancelled: CancellationException) {
-            benchmark.terminal("cancelled",jobStore.load()?.takeIf { it.workId == workId }?.stage,cancelled)
+            val observedStopReason = if (android.os.Build.VERSION.SDK_INT >= 31) stopReason else null
+            benchmark.terminal(
+                "cancelled", jobStore.load()?.takeIf { it.workId == workId }?.stage,
+                cancelled, observedStopReason
+            )
             outputForCleanup?.takeIf { it.exists() }?.let { partial ->
                 runCatching {
                     check(partial.delete()) { "Unable to delete partial output ${partial.absolutePath}" }

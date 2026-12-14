@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class PerformanceBenchmark(private val context: Context,private val id: String,profile: String,indexed: Boolean,fast: Boolean) {
     private val start=SystemClock.elapsedRealtime()
     private val cpuStart=Process.getElapsedCpuTime()
-    private val data=JSONObject().put("benchmarkSchema",2).put("version",BuildConfig.VERSION_NAME).put("profile",profile).put("indexedRefinement",indexed).put("fastExportRequested",fast).put("startedAt",System.currentTimeMillis())
+    private val data=JSONObject().put("benchmarkSchema",3).put("schema2Compatible",true).put("version",BuildConfig.VERSION_NAME).put("jobId",id).put("versionCode",BuildConfig.VERSION_CODE).put("buildType",BuildConfig.BUILD_TYPE).put("processCpuScope","process").put("profile",profile).put("indexedRefinement",indexed).put("fastExportRequested",fast).put("startedAt",System.currentTimeMillis())
     private val attempts=JSONArray()
     private val snapshots=JSONArray()
     private val activeAtStart=active.incrementAndGet()
@@ -137,18 +137,13 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     fun exportStarted(){exporting=SystemClock.elapsedRealtime();safely { data.put("exportQueueMs",exporting-queued) };snapshot("exportStarted")}
     fun exportEvent(event:JSONObject)=safely { attempts.put(event) }
     fun exportFinished(output:VerifiedCompilationOutput)=safely {
-        var streamCopyClips = 0
-        var hybridTrimClips = 0
-        for (index in 0 until attempts.length()) {
-            val event = attempts.optJSONObject(index)?.optString("event")
-            if (event == "stream_copy_clip_completed") streamCopyClips++
-            if (event == "hybrid_trim_clip_completed") hybridTrimClips++
-        }
+        val finalExport = ExportTelemetry.verifiedFinal(attempts)
+        if (finalExport != null) data.put("finalExport", finalExport)
         data.put("exportMs",SystemClock.elapsedRealtime()-exporting).put("outputBytes",output.sizeBytes)
             .put("outputDurationMs",output.durationMs)
             .put("outputDurationDeltaMs",output.durationMs-data.optLong("plannedOutputDurationMs"))
-            .put("streamCopyClips", streamCopyClips)
-            .put("hybridTrimClips", hybridTrimClips)
+            .put("streamCopyClips", finalExport?.optInt("streamCopyClips") ?: 0)
+            .put("hybridTrimClips", finalExport?.optInt("hybridTrimClips") ?: 0)
         snapshot("exportFinished")
     }
     fun verificationStarted(){verifyStarted=SystemClock.elapsedRealtime()}
@@ -161,8 +156,16 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     }
     fun savingStarted(){saveStarted=SystemClock.elapsedRealtime()}
     fun savingFinished(status:String)=safely { data.put("completionAutomationMs",SystemClock.elapsedRealtime()-saveStarted).put("completionStatus",status) }
-    fun terminal(outcome:String,stage:String?=null,error:Throwable?=null)=safely {
+    fun terminal(
+        outcome: String, stage: String? = null, error: Throwable? = null,
+        stopReasonCode: Int? = null
+    ) = safely {
         data.put("outcome",outcome).put("terminalStage",stage).put("errorType",error?.javaClass?.simpleName)
+        if (outcome == "cancelled") {
+            data.put("cancellationOrigin", cancellationOriginForStopReason(stopReasonCode))
+                .put("cancellationScope", "job")
+                .put("workManagerStopReason", stopReasonCode ?: JSONObject.NULL)
+        }
     }
     fun save(){
         if(saved)return
