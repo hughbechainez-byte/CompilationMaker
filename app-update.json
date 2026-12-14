@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.80",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.80",
+  "version": "v0.17.81",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.81",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.80/CompilationMaker-v0.17.80.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.81/CompilationMaker-v0.17.81.apk"
   },
-  "notes": "Up to 30-40% faster than v0.17.70 (and 48% faster than v0.17.50) across scan profiles: flat-ROI adaptive-threshold skip (-48.5% OCR calls), narrow two-stage persistent confirmation window, single-lane short coarse cache reuse, and post-scan PtsIndex sync stream-copy eligibility for multi-clip hybrid export.",
+  "notes": "Improves scan and export diagnostics so logs report the path actually used, and retries transient OCR failures at exact cut timestamps. Existing scan defaults remain unchanged.",
   "updates": [
+    {
+      "version": "v0.17.81",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.81",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.81/CompilationMaker-v0.17.81.apk",
+      "notes": "Improves scan and export diagnostics so logs report the path actually used, and retries transient OCR failures at exact cut timestamps. Existing scan defaults remain unchanged."
+    },
     {
       "version": "v0.17.80",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.80",
