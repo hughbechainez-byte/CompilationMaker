@@ -297,16 +297,18 @@ class CornerNumberTransitionDetector(
                                         actualFramePtsMs = frame.presentationTimeMs
                                     )
                                 )
-                                val inferenceCountBefore = lane.recognizer.inferenceCount
-                                val inferenceStarted=now()
-                                val recognition = try {
-                                    lane.recognizer.recognize(prepared, aggressive)
-                                } finally {
-                                    (lane.recognizer as? MlKitDigitRecognizer)?.awaitIdle()
+                                val recognition = trackOcrRequest(
+                                    readInferenceCount = { lane.recognizer.inferenceCount },
+                                    addInferenceCount = { ocrInferences.addAndGet(it) },
+                                    nowMs = ::now,
+                                    count = ::count
+                                ) {
+                                    try {
+                                        lane.recognizer.recognize(prepared, aggressive)
+                                    } finally {
+                                        (lane.recognizer as? MlKitDigitRecognizer)?.awaitIdle()
+                                    }
                                 }
-                                count("ocrWorkMs",now()-inferenceStarted)
-                                count("ocrStatus_"+recognition.status.name)
-                                ocrInferences.addAndGet((lane.recognizer.inferenceCount - inferenceCountBefore).coerceAtLeast(0))
                                 emitCore(
                                     CoreActivityEvent(
                                         CoreActivityStage.OCR,
