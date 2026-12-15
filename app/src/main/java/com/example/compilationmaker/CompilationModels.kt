@@ -7,9 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.File
-import com.hughbechainez.numberchangedetector.scanner.buildPtsIndex
 import com.hughbechainez.numberchangedetector.scanner.PtsIndex
-import com.hughbechainez.numberchangedetector.scanner.clipEdgesAreSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -82,7 +80,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
         outputFile: File? = null,
         fastExport: Boolean = false,
         hybridExport: Boolean = false,
-        ptsIndex: PtsIndex? = null,
+        @Suppress("UNUSED_PARAMETER") ptsIndex: PtsIndex? = null,
         exportTelemetry: (org.json.JSONObject) -> Unit = {},
         progress: (String, Int) -> Unit
     ): VerifiedCompilationOutput = withContext(Dispatchers.IO) {
@@ -134,30 +132,6 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
             } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
             catch(failure:Exception) { exportTelemetry(org.json.JSONObject().put("mode","hybrid").put("event","fallback").put("errorType",failure.javaClass.simpleName)); progress("Hybrid trim unavailable; using exact export",57) }
         } else if (hybridExport) {
-            val exportPtsIndex = if (exactSegments.size > 1 && ptsIndex == null) {
-                val build = buildPtsIndex(context, sourceUri)
-                if (build.index != null) {
-                    exportTelemetry(
-                        org.json.JSONObject()
-                            .put("mode", "hybrid")
-                            .put("event", "pts_index_built")
-                            .put("buildMs", build.buildMs)
-                            .put("samples", build.samples)
-                            .put("keyframes", build.keyframes)
-                            .put("complete", build.complete)
-                    )
-                } else {
-                    exportTelemetry(
-                        org.json.JSONObject()
-                            .put("mode", "hybrid")
-                            .put("event", "pts_index_skipped")
-                            .put("errorType", build.errorType ?: "unknown")
-                    )
-                }
-                build.index
-            } else {
-                ptsIndex
-            }
             val jobs = planHybridConcat(exactSegments)
                 ?: error("Hybrid multi-clip export requires at least two valid segments")
             val tempDir = File(
@@ -187,89 +161,40 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                             .put("startMs", job.segment.startMs)
                             .put("endMs", job.segment.endMs)
                     )
-                    var streamCopied = false
-                    val edgesAreSync = exportPtsIndex?.let {
-                        clipEdgesAreSync(it, job.segment.startMs, job.segment.endMs)
-                    } == true
-                    if (edgesAreSync) {
-                        try {
-                            val copyDetails = Media3CompilationExporter(context).export(
-                                sourceUri,
-                                listOf(job.segment),
-                                tempFiles[index],
-                                streamCopy = true,
-                                scope = "clip",
-                                telemetry = exportTelemetry
-                            ) { message, exporterPercent ->
-                                showHybridProgress(
-                                    "Stream-copy clip ${index + 1}/${jobs.size}: $message",
-                                    60 + (index * 30 / jobs.size) + exporterPercent * maxOf(1, 30 / jobs.size) / 100
-                                )
-                            }
-                            val streamCopyCandidate = verifyCompilationOutput(tempFiles[index])
-                            check(kotlin.math.abs(streamCopyCandidate.durationMs - (job.segment.endMs - job.segment.startMs)) <= 2_000L) {
-                                "Stream-copy clip ${index + 1} duration mismatch"
-                            }
-                            streamCopied = true
-                            clipDetails += copyDetails
-                            val actualVideoMethod = copyDetails.optString("actualVideoMethod", "unknown")
-                            exportTelemetry(
-                                org.json.JSONObject()
-                                    .put("mode", "stream_copy")
-                                    .put("event", if (actualVideoMethod == "copy") "stream_copy_clip_completed" else "stream_copy_clip_method_mismatch")
-                                    .put("index", index)
-                                    .put("count", jobs.size)
-                                    .put("actualVideoMethod", actualVideoMethod)
-                                    .put("videoEncoderName", copyDetails.optString("videoEncoderName"))
-                                    .put("videoConversionProcessName", copyDetails.optString("videoConversionProcessName"))
-                            )
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            runCatching { tempFiles[index].delete() }
-                            exportTelemetry(
-                                org.json.JSONObject()
-                                    .put("mode", "stream_copy")
-                                    .put("event", "stream_copy_clip_fallback")
-                                    .put("index", index)
-                                    .put("errorType", failure.javaClass.simpleName)
+                    // The former direct attempt used the final URI verifier on a private
+                    // cache file, so it always failed before this established trim path.
+                    try {
+                        val base = 60 + (index * 30 / jobs.size)
+                        val span = maxOf(1, 30 / jobs.size)
+                        val trimDetails = Media3CompilationExporter(context).export(
+                            sourceUri,
+                            listOf(job.segment),
+                            tempFiles[index],
+                            hybrid = true,
+                            scope = "clip",
+                            telemetry = exportTelemetry
+                        ) { message, exporterPercent ->
+                            showHybridProgress(
+                                "Hybrid clip ${index + 1}/${jobs.size}: $message",
+                                base + exporterPercent * span / 100
                             )
                         }
-                    }
-                    if (!streamCopied) {
-                        try {
-                            val base = 60 + (index * 30 / jobs.size)
-                            val span = maxOf(1, 30 / jobs.size)
-                            val trimDetails = Media3CompilationExporter(context).export(
-                                sourceUri,
-                                listOf(job.segment),
-                                tempFiles[index],
-                                hybrid = true,
-                                scope = "clip",
-                                telemetry = exportTelemetry
-                            ) { message, exporterPercent ->
-                                showHybridProgress(
-                                    "Hybrid clip ${index + 1}/${jobs.size}: $message",
-                                    base + exporterPercent * span / 100
-                                )
-                            }
-                            check(tempFiles[index].isFile && tempFiles[index].length() > 0L) {
-                                "Hybrid clip ${index + 1} was not written"
-                            }
-                            clipDetails += trimDetails
-                            exportTelemetry(
-                                org.json.JSONObject()
-                                    .put("mode", "hybrid")
-                                    .put("actualVideoMethod", trimDetails.optString("actualVideoMethod", "unknown"))
-                                    .put("event", "hybrid_trim_clip_completed")
-                                    .put("index", index)
-                                    .put("count", jobs.size)
-                            )
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            throw HybridMultiFailure("clip", index, failure)
+                        check(tempFiles[index].isFile && tempFiles[index].length() > 0L) {
+                            "Hybrid clip ${index + 1} was not written"
                         }
+                        clipDetails += trimDetails
+                        exportTelemetry(
+                            org.json.JSONObject()
+                                .put("mode", "hybrid")
+                                .put("actualVideoMethod", trimDetails.optString("actualVideoMethod", "unknown"))
+                                .put("event", "hybrid_trim_clip_completed")
+                                .put("index", index)
+                                .put("count", jobs.size)
+                        )
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        throw HybridMultiFailure("clip", index, failure)
                     }
                     exportTelemetry(
                         org.json.JSONObject()
