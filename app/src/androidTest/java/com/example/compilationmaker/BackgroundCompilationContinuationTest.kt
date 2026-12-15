@@ -60,7 +60,7 @@ class BackgroundCompilationContinuationTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             onView(withId(R.id.selectButton)).perform(click())
             onView(withId(R.id.scanSpeedPicker)).perform(scrollTo(), click())
-            onData(allOf(instanceOf(String::class.java), `is`("Fast 30s"))).perform(click())
+            onData(allOf(instanceOf(String::class.java), org.hamcrest.Matchers.startsWith("Fast 30s · "), org.hamcrest.Matchers.not(org.hamcrest.Matchers.startsWith("Fast 30s · ROI reuse")))).perform(click())
             onView(withId(R.id.processButton)).perform(scrollTo(), click())
 
             val store = CompilationJobStore(context)

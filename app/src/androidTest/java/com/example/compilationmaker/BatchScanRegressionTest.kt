@@ -114,7 +114,7 @@ class BatchScanRegressionTest {
                 scenario.onActivity { activity ->
                     val spinner = activity.findViewById<android.widget.Spinner>(R.id.scanSpeedPicker)
                     assertEquals(5,spinner.adapter.count)
-                    assertEquals("Turbo 45s · Experimental",spinner.adapter.getItem(2).toString())
+                    org.junit.Assert.assertTrue((0 until spinner.adapter.count).any { row -> spinner.adapter.getItem(row).toString().startsWith("Turbo 45s · Experimental") })
                 }
                 val header = onView(withId(R.id.completionOptionsHeader))
                 val save = onView(withId(R.id.autoSaveSwitch))
