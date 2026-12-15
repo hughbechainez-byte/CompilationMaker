@@ -120,6 +120,9 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
         data.put("sourceCorrelationId",token).put("source",media(source,bytes))
         data.put("preScanTelemetryMs",SystemClock.elapsedRealtime()-start)
     }
+    fun scanStarted() = safely {
+        LocalPerformanceHistory(context).markScanAttempted(data.optString("profile"))
+    }
     fun scanFinished(path: String?)=safely {
         data.put("scanAndRefineMs",SystemClock.elapsedRealtime()-start-data.optLong("preScanTelemetryMs"))
         if(!path.isNullOrBlank()) {

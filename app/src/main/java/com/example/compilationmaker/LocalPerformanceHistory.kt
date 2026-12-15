@@ -72,21 +72,47 @@ internal object PerformanceHistoryBuckets {
         entries.distinctBy { it.executionId }.sortedByDescending { it.completedAtMs }.take(limit)
 }
 
+internal data class LocalPerformanceHistorySnapshot(
+    val entries: List<PerformanceHistoryEntry> = emptyList(),
+    val attemptedProfileIds: Set<String> = emptySet(),
+)
+
 /** Separate, bounded local file excluded from Android cloud/device backup. */
 internal class LocalPerformanceHistory(context: Context) {
     private val file = AtomicFile(File(context.applicationContext.noBackupFilesDir, "local-performance-history.json"))
 
-    fun snapshot(): List<PerformanceHistoryEntry> = synchronized(lock) {
-        runCatching { read()?.second.orEmpty() }.getOrDefault(emptyList())
+    fun snapshot(): List<PerformanceHistoryEntry> = readSnapshot().entries
+
+    fun attemptedProfileIds(): Set<String> = readSnapshot().attemptedProfileIds
+
+    fun readSnapshot(): LocalPerformanceHistorySnapshot = synchronized(lock) {
+        runCatching { read() }.getOrNull() ?: LocalPerformanceHistorySnapshot()
+    }
+
+    fun markScanAttempted(profileId: String) = synchronized(lock) {
+        if (profileId !in profiles) return@synchronized
+        val previous = read() ?: return@synchronized
+        if (profileId !in previous.attemptedProfileIds) {
+            write(previous.copy(attemptedProfileIds = previous.attemptedProfileIds + profileId))
+        }
     }
 
     fun record(entry: PerformanceHistoryEntry) = synchronized(lock) {
         if (!valid(entry)) return@synchronized
         val previous = read() ?: return@synchronized // future schema: do not overwrite
-        if (previous.second.any { it.executionId == entry.executionId }) return@synchronized
+        if (previous.entries.any { it.executionId == entry.executionId }) return@synchronized
+        write(LocalPerformanceHistorySnapshot(
+            PerformanceHistoryBuckets.bounded(listOf(entry) + previous.entries),
+            previous.attemptedProfileIds + entry.profileId
+        ))
+    }
+
+    private fun write(snapshot: LocalPerformanceHistorySnapshot) {
         val rows = JSONArray()
-        PerformanceHistoryBuckets.bounded(listOf(entry) + previous.second).forEach { rows.put(encode(it)) }
-        val bytes = JSONObject().put("schema", SCHEMA).put("entries", rows).toString().toByteArray(Charsets.UTF_8)
+        snapshot.entries.forEach { rows.put(encode(it)) }
+        val attempted = JSONArray(snapshot.attemptedProfileIds.sorted())
+        val bytes = JSONObject().put("schema", SCHEMA).put("entries", rows).put("attempted", attempted)
+            .toString().toByteArray(Charsets.UTF_8)
         val output = file.startWrite()
         try {
             output.write(bytes)
@@ -97,11 +123,11 @@ internal class LocalPerformanceHistory(context: Context) {
         }
     }
 
-    private fun read(): Pair<Int, List<PerformanceHistoryEntry>>? {
+    private fun read(): LocalPerformanceHistorySnapshot? {
         val input = try {
             file.openRead()
         } catch (_: FileNotFoundException) {
-            return SCHEMA to emptyList()
+            return LocalPerformanceHistorySnapshot()
         }
         val raw = input.bufferedReader(Charsets.UTF_8).use { reader ->
             val text = StringBuilder()
@@ -114,13 +140,18 @@ internal class LocalPerformanceHistory(context: Context) {
             }
             text.toString()
         }
-        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return SCHEMA to emptyList()
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return LocalPerformanceHistorySnapshot()
         val schema = obj.optInt("schema", 0)
         if (schema != SCHEMA) return null
-        val rows = obj.optJSONArray("entries") ?: return SCHEMA to emptyList()
-        return schema to (0 until minOf(rows.length(), 480)).mapNotNull {
+        val rows = obj.optJSONArray("entries") ?: JSONArray()
+        val entries = (0 until minOf(rows.length(), 480)).mapNotNull {
             rows.optJSONObject(it)?.let { row -> runCatching { decode(row) }.getOrNull()?.takeIf(::valid) }
         }.let { PerformanceHistoryBuckets.bounded(it) }
+        val attempted = obj.optJSONArray("attempted") ?: JSONArray()
+        val markers = (0 until minOf(attempted.length(), 32)).mapNotNull {
+            attempted.optString(it).takeIf { profile -> profile in profiles }
+        }.toSet()
+        return LocalPerformanceHistorySnapshot(entries, markers + entries.map { it.profileId })
     }
 
     private fun valid(e: PerformanceHistoryEntry): Boolean =

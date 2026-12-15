@@ -225,6 +225,8 @@ class CompilationWorker(
         val benchmark = PerformanceBenchmark(applicationContext,workId,scannerProfileId.orEmpty(),indexedRefinement,fastExport)
         return@withContext try {
             benchmark.configure(sourceUri,checkpointIntervalMs,hybridExport,quality.name,format.name,transitionStyle.name,scanWindowRaw,alreadyForeground,refinementLimit,settings.getString(BatchQueue.KEY_BATCH_ID))
+            ensureActive()
+            benchmark.scanStarted()
             var scanResult = runScanWithMode(
                 workId = workId,
                 refinementLimit = refinementLimit,
