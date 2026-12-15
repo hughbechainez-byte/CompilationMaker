@@ -319,6 +319,15 @@ class BatchScanRegressionTest {
             assertEquals(listOf(BatchOutcome.FAILED,BatchOutcome.NO_MATCHES,BatchOutcome.SAVED),
                 plan.items.map { queue.result(it.id)?.outcome })
             assertTrue(File(plan.items.last().path).length() > 0)
+            val history = LocalPerformanceHistory(ctx).snapshot()
+            val runIds = plan.items.map { it.id.toString() }.toSet()
+            val storedForBatch = history.filter { it.executionId in runIds }
+            assertEquals("Only the verified successful child can become a timing sample",
+                listOf(plan.items.last().id.toString()), storedForBatch.map { it.executionId })
+            val sample = storedForBatch.single()
+            assertTrue("The sample must represent a real scan plus export",
+                sample.scanMs > 0 && sample.exportMs > 0 && sample.totalMs == sample.scanMs + sample.exportMs)
+            assertTrue("The sample must retain its batch context", sample.batch)
             assertTrue("PiP did not open",sawPip)
             assertTrue("No live in-flight PiP readings: $percentages",percentages.distinct().size > 1 && percentages.any { it in 1..99 })
             assertTrue("Percentage regressed: $percentages",percentages.zipWithNext().all { it.first <= it.second })
