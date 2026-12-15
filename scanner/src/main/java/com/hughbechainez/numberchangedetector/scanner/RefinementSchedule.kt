@@ -51,3 +51,7 @@ internal fun prefetchForwardFill(sampleTimes: List<Long>, range: IntRange): Bool
     }
     return median <= 200L
 }
+
+/** Only skip preliminary Turbo work when the full fallback is already mandatory. */
+internal fun shouldSkipTurboPreFallbackRefinement(turboCheckpointProfile: Boolean, nonSequential: Boolean): Boolean =
+    turboCheckpointProfile && nonSequential

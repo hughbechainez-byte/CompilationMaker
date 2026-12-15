@@ -660,11 +660,18 @@ class CornerNumberTransitionDetector(
                     if (nonSequential) {
                         warnings += "One or more coarse states were non-sequential; inspect those rows before integration."
                     }
-                    val (standardMarks, failedStandard) = refineAll(
-                        brackets,
-                        progressStart = 65,
-                        progressSpan = 33
-                    )
+                    // The whole Turbo refinement is discarded for a non-sequential coarse
+                    // timeline. Exact work here does not seed the fresh full-resolution
+                    // fallback lane or its coarse overlay cache. Keep that fallback intact.
+                    val skippedPreFallbackRefinement = shouldSkipTurboPreFallbackRefinement(turbo45, nonSequential)
+                    val (standardMarks, failedStandard) = if (skippedPreFallbackRefinement) {
+                        currentCoroutineContext().ensureActive()
+                        count("turboPreFallbackRefinementShortCircuits")
+                        count("turboPreFallbackBracketsSkipped", brackets.size.toLong())
+                        emptyList<TransitionMark>() to emptyList<TransitionBracket>()
+                    } else {
+                        refineAll(brackets, progressStart = 65, progressSpan = 33)
+                    }
                     val (retryMarks, unresolved) = if (request.retryFailedBracketsWithExact && failedStandard.isNotEmpty()) {
                         RecognitionLane(newBoundSampler(request.sourceUri), recognizerFactory(), request.fallbackFrameWidthPx).use { retryLane ->
                             refineAll(failedStandard, 96, 2, retryLane)
@@ -704,7 +711,7 @@ class CornerNumberTransitionDetector(
                         val shadowCoverage = summarizeTurboShadowCoverage(
                             candidates = shadowCandidates,
                             durationMs = metadata.durationMs,
-                            insufficientEvidence = detected.isEmpty() || tooFewReadable || brackets.size > bracketInspectionLimit
+                            insufficientEvidence = skippedPreFallbackRefinement || detected.isEmpty() || tooFewReadable || brackets.size > bracketInspectionLimit
                         )
                         count("turboShadowCandidateCount", shadowCoverage.candidateCount.toLong())
                         count("turboShadowUnresolvedRetained", minOf(unresolvedCandidateCount, TURBO_SHADOW_CANDIDATE_LIMIT.toLong()))
