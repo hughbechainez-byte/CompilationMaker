@@ -1029,9 +1029,11 @@ class MainActivity : AppCompatActivity() {
     }.getOrNull()
 
     private var timingRefreshToken = 0
+    private var timingRefreshJob: kotlinx.coroutines.Job? = null
 
     private fun refreshPersonalTimings(showReport: Boolean = false) {
         if (!::scanSpeedSpinner.isInitialized || !::qualitySpinner.isInitialized || scanSpeedSpinner.adapter == null) return
+        timingRefreshJob?.cancel()
         val token = ++timingRefreshToken
         val source = selectedVideoUri
         val isBatch = selectedBatchUris.size > 1
@@ -1039,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
         val flags = Triple(profilePrefs.getBoolean("indexed", false), binding.fastExportSwitch.isChecked,
             binding.hybridExportSwitch.isChecked)
         val roi = PerformanceHistoryBuckets.roiKey(scanArea)
-        lifecycleScope.launch {
+        timingRefreshJob = lifecycleScope.launch {
             val (history, media) = withContext(Dispatchers.IO) {
                 LocalPerformanceHistory(applicationContext).snapshot() to
                     source?.takeUnless { isBatch }?.let(::readSelectedTimingMedia)
@@ -1047,7 +1049,7 @@ class MainActivity : AppCompatActivity() {
             if (token != timingRefreshToken || source != selectedVideoUri || isBatch != (selectedBatchUris.size > 1)) {
                 return@launch
             }
-            val context = history.asSequence().filter {
+            val eligible = history.asSequence().filter {
                 it.hasComparableTiming() && !it.batch && it.concurrentJobsAtStart == 1 &&
                     it.refinementLaneLimit != null && it.inputDurationMs != null &&
                     it.outputDurationMs != null && it.workload.roiKey != null
@@ -1063,9 +1065,14 @@ class MainActivity : AppCompatActivity() {
                     w.format == ExportFormat.entries.getOrNull(current.formatOrdinal)?.name &&
                     w.transitionStyle == TransitionStyle.entries.getOrNull(current.transitionStyleOrdinal)?.name &&
                     Triple(w.indexed, w.fast, w.hybrid) == flags && w.roiKey == roi
-            }.maxByOrNull { it.completedAtMs }
+            }.toList()
+            val context = eligible.maxByOrNull { it.completedAtMs }
             applyScanHistory(history, context, source != null)
-            if (showReport) showPersonalTimings(history, context, source != null)
+            if (showReport) {
+                val scanId = selectedCheckpointProfile().scannerProfileId
+                val reportContext = eligible.filter { it.profileId == scanId }.maxByOrNull { it.completedAtMs }
+                showPersonalTimings(history, reportContext, source != null, scanId)
+            }
         }
     }
 
@@ -1106,14 +1113,17 @@ class MainActivity : AppCompatActivity() {
         else -> "unknown duration"
     }
 
-    private fun showPersonalTimings(history: List<PerformanceHistoryEntry>, context: PerformanceHistoryEntry?, selectedInput: Boolean) {
+    private fun showPersonalTimings(
+        history: List<PerformanceHistoryEntry>,
+        context: PerformanceHistoryEntry?,
+        selectedInput: Boolean,
+        scanId: String?,
+    ) {
         val message = if (context == null) {
-            "No comparable runs with this timing format. Only completed compilations on this device count."
+            "No comparable completed runs for ${scanId ?: "the selected scan profile"} on this device."
         } else {
-            val rows = history.filter {
-                it.hasComparableTiming() &&
-                    it.profileId == context.profileId &&
-                    comparableTimingWorkloads(it.workload.copy(fast = context.workload.fast, hybrid = context.workload.hybrid), context.workload) &&
+            val eligible = history.filter {
+                it.hasComparableTiming() && it.profileId == context.profileId &&
                     comparableTimingRuns(it, context)
             }
             fun mode(e: PerformanceHistoryEntry) = when {
@@ -1121,18 +1131,49 @@ class MainActivity : AppCompatActivity() {
                 e.workload.fast -> "Fast copy requested"
                 else -> "Standard"
             }
-            val options = listOf("Standard", "Fast copy requested", "Hybrid")
-            val used = history.map(::mode).toSet()
-            fun section(title: String, metric: (PerformanceHistoryEntry) -> Long): String {
-                val times = localTimingOrder(rows, metric, ::mode)
-                return title + "\n" + orderSelectorOptions(options, times) { it }
-                    .joinToString("\n") { localTimingLabel(it, it, used, times, rows.groupingBy(::mode).eachCount()) }
+            fun section(
+                title: String,
+                choices: Map<String, String>,
+                key: (PerformanceHistoryEntry) -> String,
+                metric: (PerformanceHistoryEntry) -> Long,
+                normalizeFactor: (PerformanceWorkload) -> PerformanceWorkload,
+                aliases: Map<String, String> = emptyMap(),
+            ): String {
+                val rows = eligible.filter {
+                    key(it) !in aliases && comparableTimingWorkloads(normalizeFactor(it.workload), context.workload)
+                }
+                val times = localTimingOrder(rows, metric, key)
+                val used = history.map(key).toSet()
+                val counts = rows.groupingBy(key).eachCount()
+                return title + "\n" + orderSelectorOptions(choices.keys.toList(), times) { it }
+                    .joinToString("\n") { id ->
+                        val label = choices.getValue(id)
+                        aliases[id]?.let { "$label · $it" } ?: localTimingLabel(id, label, used, times, counts)
+                    }
             }
+            val modes = listOf("Standard", "Fast copy requested", "Hybrid").associateWith { it }
+            val sameExportMode = { w: PerformanceWorkload ->
+                w.copy(fast = context.workload.fast, hybrid = context.workload.hybrid)
+            }
+            val export: (PerformanceHistoryEntry) -> Long = { it.exportMs }
+            val total: (PerformanceHistoryEntry) -> Long = { it.totalMs }
+            val quality = ExportQuality.entries.associate { it.name to it.name }
+            val formats = ExportFormat.entries.associate { it.name to it.label }
+            val transitions = TransitionStyle.entries.associate { it.name to it.label }
+            val body = listOf(
+                section("Compile (scan + export)", modes, ::mode, total, sameExportMode),
+                section("Export only", modes, ::mode, export, sameExportMode),
+                section("Export quality requested", quality, { it.workload.quality.orEmpty() }, export,
+                    { it.copy(quality = context.workload.quality) }),
+                section("Export format requested", formats, { it.workload.format.orEmpty() }, export,
+                    { it.copy(format = context.workload.format) }, aliases = mapOf("Webm" to "Uses MP4; no separate rank")),
+                section("Transitions requested (compile)", transitions, { it.workload.transitionStyle.orEmpty() }, total,
+                    { it.copy(transitionStyle = context.workload.transitionStyle) }),
+            )
             (if (selectedInput) "Similar selected video: " else "Last comparable job: ") +
                 "${inputDurationLabel(context.workload.inputDurationBucket)} input, " +
-                "${context.profileId}. Export modes requested; an export may fall back.\n\n" +
-                section("Compile (scan + export)", { it.totalMs }) + "\n\n" +
-                section("Export only", { it.exportMs })
+                "${context.profileId}. One setting changes per group. Requested modes may fall back.\n\n" +
+                body.joinToString("\n\n")
         }
         AlertDialog.Builder(this).setTitle("Personal compilation timings")
             .setMessage(message).setPositiveButton("Close", null).show()
