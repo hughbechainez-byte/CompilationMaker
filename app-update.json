@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.84",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.84",
+  "version": "v0.17.85",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.85",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.84/CompilationMaker-v0.17.84.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.85/CompilationMaker-v0.17.85.apk"
   },
-  "notes": "HyperFast 10s skips redundant preliminary work when the full 30-second safety scan is already required. In one controlled Android emulator task, median scan-plus-export time was 16% lower with identical cuts. Existing default settings and accuracy rules remain unchanged. The checkpoint false-cut fix is still under investigation.",
+  "notes": "Cleaner Scan, Compile, and Export controls in light and dark themes. Real completed jobs build a private timing history for comparable work on this phone; unused choices are labeled, and lab results stay separate. Includes comparisons for Hybrid Trim, fast copy and Standard export. Existing defaults and processing modes are unchanged.",
   "updates": [
+    {
+      "version": "v0.17.85",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.85",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.85/CompilationMaker-v0.17.85.apk",
+      "notes": "Cleaner Scan, Compile, and Export controls in light and dark themes. Real completed jobs build a private timing history for comparable work on this phone; unused choices are labeled, and lab results stay separate. Includes comparisons for Hybrid Trim, fast copy and Standard export. Existing defaults and processing modes are unchanged."
+    },
     {
       "version": "v0.17.84",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.84",
