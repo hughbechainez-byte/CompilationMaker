@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.81",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.81",
+  "version": "v0.17.82",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.82",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.81/CompilationMaker-v0.17.81.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.82/CompilationMaker-v0.17.82.apk"
   },
-  "notes": "Improves scan and export diagnostics so logs report the path actually used, and retries transient OCR failures at exact cut timestamps. Existing scan defaults remain unchanged.",
+  "notes": "Adds bounded Turbo45 fallback diagnostics without changing the default scan settings or fallback behavior.",
   "updates": [
+    {
+      "version": "v0.17.82",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.82",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.82/CompilationMaker-v0.17.82.apk",
+      "notes": "Adds bounded Turbo45 fallback diagnostics without changing the default scan settings or fallback behavior."
+    },
     {
       "version": "v0.17.81",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.81",
