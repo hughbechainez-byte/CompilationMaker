@@ -329,7 +329,7 @@ class MainActivity : AppCompatActivity() {
     private val qualityOptions = orderSelectorOptions(ExportQuality.entries, emptyMap()) { it.ordinal }
     private val formatOptions = orderSelectorOptions(ExportFormat.entries, emptyMap()) { it.ordinal }
     private val transitionStyleOptions = orderSelectorOptions(TransitionStyle.entries, emptyMap()) { it.ordinal }
-    private var checkpointProfiles = compilationScanProfiles()
+    private var checkpointProfiles = compilationScanProfiles().toList()
     private val compilationWorkName = CompilationJobContract.UNIQUE_WORK_NAME
     private val progressNotificationChannelId = COMPILATION_NOTIFICATION_CHANNEL_ID
     private val progressNotificationId = ACTIVITY_PROGRESS_NOTIFICATION_ID
@@ -996,7 +996,7 @@ class MainActivity : AppCompatActivity() {
         val matched = history.filter { it.hasComparableTiming(BuildConfig.VERSION_CODE) && it.workload == context?.workload }
         val times = localTimingOrder(matched, { it.totalMs }, { it.profileId })
         val used = history.map { it.profileId }.toSet()
-        checkpointProfiles = orderSelectorOptions(compilationScanProfiles(), times) { it.scannerProfileId }
+        checkpointProfiles = orderSelectorOptions(compilationScanProfiles().toList(), times) { it.scannerProfileId }
         val listener = scanSpeedSpinner.onItemSelectedListener
         scanSpeedSpinner.onItemSelectedListener = null
         scanSpeedSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item,
