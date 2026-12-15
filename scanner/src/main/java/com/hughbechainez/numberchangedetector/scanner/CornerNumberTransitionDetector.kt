@@ -682,6 +682,40 @@ class CornerNumberTransitionDetector(
                         else -> null
                     }
                     if (turbo45 && suspicious != null) {
+                        val shadowCandidates = ArrayList<TurboShadowCandidate>(TURBO_SHADOW_CANDIDATE_LIMIT + 1)
+                        // Bound both the candidates retained and the number of coarse brackets inspected.
+                        val bracketInspectionLimit = 512
+                        var unresolvedCandidateCount = 0L
+                        for (bracket in unresolved) {
+                            if (shadowCandidates.size > TURBO_SHADOW_CANDIDATE_LIMIT) break
+                            shadowCandidates += TurboShadowCandidate(bracket.startMs, bracket.endMs, TurboShadowReason.UNRESOLVED)
+                            unresolvedCandidateCount++
+                        }
+                        var nonSequentialCandidateCount = 0L
+                        for (index in 0 until minOf(brackets.size, bracketInspectionLimit)) {
+                            if (shadowCandidates.size > TURBO_SHADOW_CANDIDATE_LIMIT) break
+                            val bracket = brackets[index]
+                            if (bracket.fromNumber != null && bracket.toNumber != bracket.fromNumber + 1) {
+                                shadowCandidates += TurboShadowCandidate(bracket.startMs, bracket.endMs, TurboShadowReason.NON_SEQUENTIAL)
+                                nonSequentialCandidateCount++
+                            }
+                        }
+                        val tooFewReadable = coarse.count { it.value != null } * 2 < coarse.size
+                        val shadowCoverage = summarizeTurboShadowCoverage(
+                            candidates = shadowCandidates,
+                            durationMs = metadata.durationMs,
+                            insufficientEvidence = detected.isEmpty() || tooFewReadable || brackets.size > bracketInspectionLimit
+                        )
+                        count("turboShadowCandidateCount", shadowCoverage.candidateCount.toLong())
+                        count("turboShadowUnresolvedRetained", minOf(unresolvedCandidateCount, TURBO_SHADOW_CANDIDATE_LIMIT.toLong()))
+                        count("turboShadowNonSequentialRetained", minOf(nonSequentialCandidateCount,
+                            TURBO_SHADOW_CANDIDATE_LIMIT.toLong() - minOf(unresolvedCandidateCount, TURBO_SHADOW_CANDIDATE_LIMIT.toLong())))
+                        count("turboShadowWindowCount", shadowCoverage.windowCount.toLong())
+                        count("turboShadowCoveredMs", shadowCoverage.coveredMs)
+                        count("turboShadowIncomplete", if (shadowCoverage.incomplete) 1L else 0L)
+                        count("turboShadowPreFallbackExactRequests", telemetry["exactFrameRequests"]?.get() ?: 0L)
+                        count("turboShadowPreFallbackTimestampCacheHits", telemetry["timestampCacheHits"]?.get() ?: 0L)
+                        count("turboShadowRetryBrackets", if (request.retryFailedBracketsWithExact) failedStandard.size.toLong() else 0L)
                         val fallback = standardFastFallback(suspicious)
                         finalTimeline = fallback.first
                         finalBrackets = fallback.second
