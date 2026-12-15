@@ -573,6 +573,12 @@ class MainActivity : AppCompatActivity() {
             transitionStyleOptions.map { it.label },
         )
         transitionStyleSpinner.setSelection(selectorPosition(transitionStyleOptions, null, TransitionStyle.Gradual.ordinal) { it.ordinal }, false)
+        transitionStyleSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                refreshPersonalTimings()
+            }
+        }
         binding.progressBar.max = 100
         progressPercentText.text = "0%"
         clearStatusFeed("Ready")
@@ -986,7 +992,7 @@ class MainActivity : AppCompatActivity() {
         binding.exportModeSummary.text = when {
             binding.hybridExportSwitch.isChecked -> "Selected: Hybrid trim (experimental). May fall back to standard export."
             binding.fastExportSwitch.isChecked -> "Selected: Fast stream copy. Cut points may be approximate."
-            else -> "Selected: Standard export. Turn on an option below to change it."
+            else -> "Selected: Standard export."
         }
     }
     private data class SelectedTimingMedia(
@@ -1085,7 +1091,7 @@ class MainActivity : AppCompatActivity() {
         binding.turboRiskHint.visibility =
             if (checkpointProfiles.getOrNull(position)?.scannerProfileId in setOf("FAST_TURBO_45", "HYPER_15", "HYPER_10"))
                 View.VISIBLE else View.GONE
-        binding.personalTimingHint.text = if (context == null) "Personal order: No comparable runs"
+        binding.personalTimingHint.text = if (context == null) "Personal order: No comparable completed runs"
             else if (selectedInput) "Personal order: similar selected video; scan + export"
             else "Personal order: last comparable job (${inputDurationLabel(context.workload.inputDurationBucket)} input; scan + export)"
         binding.labReferenceHint.text = formatLabReference(null) { it }
