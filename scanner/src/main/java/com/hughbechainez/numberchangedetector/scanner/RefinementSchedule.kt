@@ -54,4 +54,4 @@ internal fun prefetchForwardFill(sampleTimes: List<Long>, range: IntRange): Bool
 
 /** Only skip preliminary Turbo work when the full fallback is already mandatory. */
 internal fun shouldSkipTurboPreFallbackRefinement(profile: ScanProfile, nonSequential: Boolean): Boolean =
-    profile == ScanProfile.FAST_TURBO_45 && nonSequential
+    nonSequential && (profile == ScanProfile.FAST_TURBO_45 || profile == ScanProfile.HYPER_10)

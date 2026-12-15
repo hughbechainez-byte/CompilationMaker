@@ -10,6 +10,7 @@ class TurboPreFallbackRefinementTest {
         assertFalse(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.FAST_TURBO_45, nonSequential = false))
         assertFalse(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.FAST, nonSequential = true))
         assertFalse(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.HYPER_15, nonSequential = true))
-        assertFalse(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.HYPER_10, nonSequential = true))
+        assertTrue(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.HYPER_10, nonSequential = true))
+        assertFalse(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.HYPER_10, nonSequential = false))
     }
 }
