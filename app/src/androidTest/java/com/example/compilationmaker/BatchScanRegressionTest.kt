@@ -385,7 +385,7 @@ class BatchScanRegressionTest {
         val previous = queue.focused()?.id
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             onView(withId(R.id.selectButton)).perform(click())
-            onView(withId(R.id.processButton)).perform(click())
+            onView(withId(R.id.processButton)).perform(scrollTo(),click())
             val deadline = SystemClock.elapsedRealtime()+900_000
             while ((queue.focused()?.id == previous || queue.focused() == null) && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(200)
             val plan = requireNotNull(queue.focused())
