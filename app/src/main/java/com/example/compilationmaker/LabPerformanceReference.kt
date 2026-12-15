@@ -31,7 +31,7 @@ internal fun formatLabReference(reference: LabReference?, labelFor: (String) -> 
 }
 /** Three interleaved measured runs per profile; lab data never enters user history. */
 internal val ordinaryScanLabReference: LabReference? = run {
-    val context = LabTimingContext("130s input; scan + export", "Android 15 emulator", "0.17.85")
+    val context = LabTimingContext("130s input; scan + export (3 runs)", "Android 15 emulator", "0.17.85")
     val rows = listOf(
         LabTiming("FAST", context, 9050L, 3),
         LabTiming("FAST_REUSE", context, 8749L, 3),
@@ -41,3 +41,9 @@ internal val ordinaryScanLabReference: LabReference? = run {
     )
     selectLabReference(rows.map { it.optionId }.toSet(), context, rows)
 }
+/** Same source and two 10s windows. A faster request is not a different actual route. */
+internal fun ordinaryExportLabNote(): String =
+    "Lab export reference (two 10s clips, Android 15 emulator): " +
+    "Standard " + friendlyTiming(2714L) + "; Fast copy requested " + friendlyTiming(2565L) +
+    " (used standard transcoding); Hybrid " + friendlyTiming(3243L) +
+    " (mixed path; output differed from Standard). No separate fastest matching export route was proven."

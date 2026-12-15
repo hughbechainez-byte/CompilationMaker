@@ -1178,7 +1178,7 @@ class MainActivity : AppCompatActivity() {
                 body.joinToString("\n\n")
         }
         AlertDialog.Builder(this).setTitle("Personal compilation timings")
-            .setMessage(message).setPositiveButton("Close", null).show()
+            .setMessage(message + "\n\n" + ordinaryExportLabNote()).setPositiveButton("Close", null).show()
     }
 
     private fun selectedCheckpointProfile(): ScanProfile {
