@@ -1044,18 +1044,15 @@ class MainActivity : AppCompatActivity() {
         timingRefreshJob = lifecycleScope.launch {
             val (historySnapshot, media) = withContext(Dispatchers.IO) {
                 LocalPerformanceHistory(applicationContext).readSnapshot() to
-                    source?.takeUnless { isBatch }?.let(::readSelectedTimingMedia)
+                    source?.let(::readSelectedTimingMedia)
             }
             if (token != timingRefreshToken || source != selectedVideoUri || isBatch != (selectedBatchUris.size > 1)) {
                 return@launch
             }
             val history = historySnapshot.entries
             val eligible = history.asSequence().filter {
-                it.hasComparableTiming() && !it.batch && it.concurrentJobsAtStart == 1 &&
-                    it.refinementLaneLimit != null && it.inputDurationMs != null &&
-                    it.outputDurationMs != null && it.workload.roiKey != null
+                isEligibleLocalTiming(it, if (source == null) null else isBatch)
             }.filter { entry ->
-                if (isBatch) return@filter false
                 if (source == null) return@filter true
                 val input = media ?: return@filter false
                 val w = entry.workload
@@ -1101,6 +1098,7 @@ class MainActivity : AppCompatActivity() {
             if (checkpointProfiles.getOrNull(position)?.scannerProfileId in setOf("FAST_TURBO_45", "HYPER_15", "HYPER_10"))
                 View.VISIBLE else View.GONE
         binding.personalTimingHint.text = if (context == null) "Personal order: No comparable completed runs"
+            else if (selectedInput && context.batch) "Personal order: similar first batch video; per-item scan + export"
             else if (selectedInput) "Personal order: similar selected video; scan + export"
             else "Personal order: last comparable job (${inputDurationLabel(context.workload.inputDurationBucket)} input; scan + export)"
         binding.labReferenceHint.text = formatLabReference(null) { it }
@@ -1172,7 +1170,7 @@ class MainActivity : AppCompatActivity() {
                 section("Transitions requested (compile)", transitions, { it.workload.transitionStyle.orEmpty() }, total,
                     { it.copy(transitionStyle = context.workload.transitionStyle) }),
             )
-            (if (selectedInput) "Similar selected video: " else "Last comparable job: ") +
+            (if (selectedInput && context.batch) "Similar first batch video (per-item): " else if (selectedInput) "Similar selected video: " else if (context.batch) "Last comparable batch item: " else "Last comparable job: ") +
                 "${inputDurationLabel(context.workload.inputDurationBucket)} input, " +
                 "${context.profileId}. One setting changes per group. Requested modes may fall back.\n\n" +
                 body.joinToString("\n\n")

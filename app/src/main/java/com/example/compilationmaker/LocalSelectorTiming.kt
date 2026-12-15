@@ -56,3 +56,8 @@ internal fun comparableTimingRuns(a: PerformanceHistoryEntry, b: PerformanceHist
     a.batch == b.batch && a.refinementLaneLimit == b.refinementLaneLimit &&
         a.concurrentJobsAtStart == b.concurrentJobsAtStart &&
         comparableDuration(a.outputDurationMs, b.outputDurationMs)
+/** A null refinement limit means the normal automatic lane policy, not missing history. */
+internal fun isEligibleLocalTiming(entry: PerformanceHistoryEntry, selectedBatch: Boolean?): Boolean =
+    entry.hasComparableTiming() && (selectedBatch == null || entry.batch == selectedBatch) &&
+        entry.concurrentJobsAtStart == 1 && entry.inputDurationMs != null &&
+        entry.outputDurationMs != null && entry.workload.roiKey != null
