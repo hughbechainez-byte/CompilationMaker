@@ -663,7 +663,7 @@ class CornerNumberTransitionDetector(
                     // The whole Turbo refinement is discarded for a non-sequential coarse
                     // timeline. Exact work here does not seed the fresh full-resolution
                     // fallback lane or its coarse overlay cache. Keep that fallback intact.
-                    val skippedPreFallbackRefinement = shouldSkipTurboPreFallbackRefinement(turbo45, nonSequential)
+                    val skippedPreFallbackRefinement = shouldSkipTurboPreFallbackRefinement(request.profile, nonSequential)
                     val (standardMarks, failedStandard) = if (skippedPreFallbackRefinement) {
                         currentCoroutineContext().ensureActive()
                         count("turboPreFallbackRefinementShortCircuits")

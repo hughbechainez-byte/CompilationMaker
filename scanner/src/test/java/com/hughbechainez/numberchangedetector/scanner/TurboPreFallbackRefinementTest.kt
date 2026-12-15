@@ -6,9 +6,10 @@ import org.junit.Test
 
 class TurboPreFallbackRefinementTest {
     @Test fun onlySkipsPreliminaryWorkWhenTurboCoarseResultAlreadyRequiresFullFallback() {
-        assertTrue(shouldSkipTurboPreFallbackRefinement(turboCheckpointProfile = true, nonSequential = true))
-        assertFalse(shouldSkipTurboPreFallbackRefinement(turboCheckpointProfile = true, nonSequential = false))
-        assertFalse(shouldSkipTurboPreFallbackRefinement(turboCheckpointProfile = false, nonSequential = true))
-        assertFalse(shouldSkipTurboPreFallbackRefinement(turboCheckpointProfile = false, nonSequential = false))
+        assertTrue(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.FAST_TURBO_45, nonSequential = true))
+        assertFalse(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.FAST_TURBO_45, nonSequential = false))
+        assertFalse(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.FAST, nonSequential = true))
+        assertFalse(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.HYPER_15, nonSequential = true))
+        assertFalse(shouldSkipTurboPreFallbackRefinement(profile = ScanProfile.HYPER_10, nonSequential = true))
     }
 }
