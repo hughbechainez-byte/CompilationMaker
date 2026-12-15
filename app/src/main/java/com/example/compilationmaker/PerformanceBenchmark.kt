@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** Best-effort diagnostic telemetry; never changes scan or export decisions. */
 internal class PerformanceBenchmark(private val context: Context,private val id: String,profile: String,indexed: Boolean,fast: Boolean) {
@@ -26,12 +27,14 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     private val data=JSONObject().put("benchmarkSchema",3).put("schema2Compatible",true).put("version",BuildConfig.VERSION_NAME).put("jobId",id).put("versionCode",BuildConfig.VERSION_CODE).put("buildType",BuildConfig.BUILD_TYPE).put("processCpuScope","process").put("profile",profile).put("indexedRefinement",indexed).put("fastExportRequested",fast).put("startedAt",System.currentTimeMillis())
     private val attempts=JSONArray()
     private val snapshots=JSONArray()
+    private val sequenceAtStart=jobSequence.incrementAndGet()
     private val activeAtStart=active.incrementAndGet()
     private var queued=0L
     private var exporting=0L
     private var verifyStarted=0L
     private var saveStarted=0L
     private var saved=false
+    private var verifiedOutputDurationForHistory: Long? = null
     var success=false
     init {
         safely {
@@ -148,6 +151,9 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     }
     fun verificationStarted(){verifyStarted=SystemClock.elapsedRealtime()}
     fun verificationFinished(output:VerifiedCompilationOutput)=safely {
+        if (verifyStarted > 0 && output.durationMs > 0 && output.sizeBytes > 0) {
+            verifiedOutputDurationForHistory = output.durationMs
+        }
         data.put("verificationMs",SystemClock.elapsedRealtime()-verifyStarted)
         val begun=SystemClock.elapsedRealtime()
         data.put("output",media(Uri.fromFile(output.file),output.sizeBytes))
@@ -170,9 +176,10 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     private fun saveLocalHistory() {
         // Confirmed, verified output only: preview/provisional, cancellation, and failure don't rank.
         if (!success || data.optString("outcome") != "SUCCEEDED" || data.optString("terminalStage") != "completed") return
+        val verifiedDuration = verifiedOutputDurationForHistory ?: return
         val scan = data.optLong("scanAndRefineMs")
         val export = data.optLong("exportMs")
-        if (scan <= 0 || export <= 0) return
+        if (scan <= 0 || export <= 0 || exporting <= 0 || data.optLong("clipCount") <= 0L) return
         val source = data.optJSONObject("source")
         val tracks = source?.optJSONArray("tracks")
         val knownTracks = (0 until (tracks?.length() ?: 0)).mapNotNull { tracks?.optJSONObject(it) }
@@ -196,10 +203,16 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
             data.optBoolean("indexedRefinement"), data.optBoolean("fastExportRequested"), data.optBoolean("hybridExportRequested"),
             PerformanceHistoryBuckets.clipDuration(data.optLong("plannedOutputDurationMs").takeIf { it > 0 }),
             PerformanceHistoryBuckets.clipCount(data.optLong("clipCount").takeIf { it > 0 }),
+            duration,
+            parseSavedArea(data.optString("roiSettings"))?.let(PerformanceHistoryBuckets::roiKey),
         )
         LocalPerformanceHistory(context).record(
             PerformanceHistoryEntry(id, data.optString("profile"), workload, scan, export, scan + export,
-                data.optJSONObject("finalExport")?.optString("actualVideoMethod"), BuildConfig.VERSION_CODE, System.currentTimeMillis())
+                data.optJSONObject("finalExport")?.optString("actualVideoMethod"), BuildConfig.VERSION_CODE, System.currentTimeMillis(),
+                outputDurationMs = verifiedDuration, batch = data.optBoolean("batch"),
+                refinementLaneLimit = data.optInt("refinementLaneLimit", -1).takeIf { it > 0 },
+                concurrentJobsAtStart = maxOf(activeAtStart, if (jobSequence.get() != sequenceAtStart) 2 else 1)
+            )
         )
     }
 
@@ -224,5 +237,8 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
             }
         } finally { active.decrementAndGet() }
     }
-    companion object { private val active=AtomicInteger() }
+    companion object {
+        private val active=AtomicInteger()
+        private val jobSequence=AtomicLong()
+    }
 }

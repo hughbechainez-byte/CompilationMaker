@@ -27,6 +27,24 @@ class LocalPerformanceHistoryTest {
         assertNull(PerformanceHistoryBuckets.resolution(0, 1080))
     }
 
+    @Test fun roiKeyUsesExactNormalizedFloatGeometry() {
+        val a = ScanWindow(0f, .14f, .25f, .4f)
+        assertEquals(PerformanceHistoryBuckets.roiKey(a), PerformanceHistoryBuckets.roiKey(a.copy(xPercent = -0f)))
+        assertTrue(PerformanceHistoryBuckets.roiKey(a) != PerformanceHistoryBuckets.roiKey(a.copy(yPercent = .141f)))
+        assertNull(PerformanceHistoryBuckets.roiKey(a.copy(heightPercent = Float.NaN)))
+    }
+
+    @Test fun rawDurationsAreRetainedAndTimingEpochDoesNotDependOnAppVersion() {
+        val first = PerformanceHistoryEntry("id", "FAST", base.copy(inputDurationMs = 3_600_000), 10, 20, 30,
+            "transcoded", 90, 1, outputDurationMs = 120_000, batch = true,
+            refinementLaneLimit = 1, concurrentJobsAtStart = 2)
+        val upgraded = first.copy(versionCode = 91)
+        assertEquals(first.timingEpoch, upgraded.timingEpoch)
+        assertEquals(3_600_000L, upgraded.inputDurationMs)
+        assertEquals(120_000L, upgraded.outputDurationMs)
+        assertTrue(upgraded.batch)
+    }
+
     @Test fun localRetentionPreservesOneIndependentSamplePerExecution() {
         fun row(id: String, timestamp: Long) = PerformanceHistoryEntry(
             id, "FAST", base, 10, 20, 30, "transcoded", 90, timestamp

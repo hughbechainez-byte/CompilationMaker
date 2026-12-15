@@ -1,6 +1,9 @@
 package com.example.compilationmaker
 
 import android.content.Context
+import android.util.AtomicFile
+import java.io.File
+import java.io.FileNotFoundException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -19,6 +22,8 @@ internal data class PerformanceWorkload(
     val hybrid: Boolean,
     val clipDurationBucket: Int?,
     val clipCountBucket: Int?,
+    val inputDurationMs: Long? = null,
+    val roiKey: String? = null,
 ) {
     val hasComparableMedia: Boolean
         get() = inputDurationBucket != null && resolutionBucket != null && frameRateBucket != null &&
@@ -35,11 +40,24 @@ internal data class PerformanceHistoryEntry(
     val actualVideoMethod: String?,
     val versionCode: Int,
     val completedAtMs: Long,
-)
+    val timingEpoch: Int = LocalPerformanceHistory.TIMING_EPOCH,
+    val outputDurationMs: Long? = null,
+    val batch: Boolean = false,
+    val refinementLaneLimit: Int? = null,
+    val concurrentJobsAtStart: Int? = null, // includes this job; conservatively flags overlap while running
+) {
+    val inputDurationMs: Long? get() = workload.inputDurationMs
+}
 
 internal object PerformanceHistoryBuckets {
     private fun bucket(value: Long?, vararg ends: Long): Int? =
         value?.takeIf { it > 0 }?.let { n -> ends.indexOfFirst { n < it }.let { if (it < 0) ends.size else it } }
+
+    fun roiKey(window: ScanWindow): String? {
+        val values = listOf(window.xPercent, window.yPercent, window.widthPercent, window.heightPercent)
+        if (values.any { !it.isFinite() || it !in 0f..1f } || window.widthPercent <= 0 || window.heightPercent <= 0) return null
+        return values.joinToString(":") { (if (it == 0f) 0f else it).toBits().toString(16) }
+    }
 
     fun inputDuration(ms: Long?): Int? = bucket(ms, 300_000, 1_200_000, 2_700_000, 4_500_000)
     fun resolution(width: Long?, height: Long?): Int? =
@@ -54,11 +72,13 @@ internal object PerformanceHistoryBuckets {
         entries.distinctBy { it.executionId }.sortedByDescending { it.completedAtMs }.take(limit)
 }
 
-/** Separate, versioned app-private preference. No path, URI, name, raw codec string or account data. */
+/** Separate, bounded local file excluded from Android cloud/device backup. */
 internal class LocalPerformanceHistory(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("local_performance_history", Context.MODE_PRIVATE)
+    private val file = AtomicFile(File(context.applicationContext.noBackupFilesDir, "local-performance-history.json"))
 
-    fun snapshot(): List<PerformanceHistoryEntry> = synchronized(lock) { read()?.second.orEmpty() }
+    fun snapshot(): List<PerformanceHistoryEntry> = synchronized(lock) {
+        runCatching { read()?.second.orEmpty() }.getOrDefault(emptyList())
+    }
 
     fun record(entry: PerformanceHistoryEntry) = synchronized(lock) {
         if (!valid(entry)) return@synchronized
@@ -66,12 +86,34 @@ internal class LocalPerformanceHistory(context: Context) {
         if (previous.second.any { it.executionId == entry.executionId }) return@synchronized
         val rows = JSONArray()
         PerformanceHistoryBuckets.bounded(listOf(entry) + previous.second).forEach { rows.put(encode(it)) }
-        prefs.edit().putString(KEY, JSONObject().put("schema", SCHEMA).put("entries", rows).toString()).commit()
-        Unit
+        val bytes = JSONObject().put("schema", SCHEMA).put("entries", rows).toString().toByteArray(Charsets.UTF_8)
+        val output = file.startWrite()
+        try {
+            output.write(bytes)
+            file.finishWrite(output)
+        } catch (failure: Exception) {
+            file.failWrite(output)
+            throw failure
+        }
     }
 
     private fun read(): Pair<Int, List<PerformanceHistoryEntry>>? {
-        val raw = prefs.getString(KEY, null) ?: return SCHEMA to emptyList()
+        val input = try {
+            file.openRead()
+        } catch (_: FileNotFoundException) {
+            return SCHEMA to emptyList()
+        }
+        val raw = input.bufferedReader(Charsets.UTF_8).use { reader ->
+            val text = StringBuilder()
+            val chunk = CharArray(4_096)
+            while (true) {
+                val received = reader.read(chunk)
+                if (received < 0) break
+                if (text.length + received > 512_000) return null
+                text.append(chunk, 0, received)
+            }
+            text.toString()
+        }
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return SCHEMA to emptyList()
         val schema = obj.optInt("schema", 0)
         if (schema != SCHEMA) return null
@@ -83,7 +125,7 @@ internal class LocalPerformanceHistory(context: Context) {
 
     private fun valid(e: PerformanceHistoryEntry): Boolean =
         runCatching { UUID.fromString(e.executionId).toString() == e.executionId }.getOrDefault(false) &&
-            e.profileId in profiles && e.versionCode > 0 && e.completedAtMs > 0 && e.scanMs in 1..MAX_STAGE &&
+            e.profileId in profiles && e.versionCode > 0 && e.timingEpoch > 0 && e.completedAtMs > 0 && e.scanMs in 1..MAX_STAGE &&
             e.exportMs in 1..MAX_STAGE && e.totalMs == e.scanMs + e.exportMs
 
     private fun encode(e: PerformanceHistoryEntry): JSONObject = with(e.workload) {
@@ -96,26 +138,36 @@ internal class LocalPerformanceHistory(context: Context) {
             .put("style", transitionStyle?.takeIf { it in styles })
             .put("indexed", indexed).put("fast", fast).put("hybrid", hybrid)
             .put("clipDuration", clipDurationBucket).put("clipCount", clipCountBucket)
+            .put("inputMs", inputDurationMs).put("outputMs", e.outputDurationMs)
+            .put("roi", roiKey?.takeIf { it.matches(roiPattern) })
+            .put("epoch", e.timingEpoch).put("batch", e.batch)
+            .put("lanes", e.refinementLaneLimit).put("concurrent", e.concurrentJobsAtStart)
     }
 
     private fun decode(o: JSONObject): PerformanceHistoryEntry = with(o) {
         fun known(key: String, choices: Set<String>): String? = optString(key).takeIf { it in choices }
         fun bin(key: String, max: Int): Int? = optInt(key, -1).takeIf { it in 0..max }
+        fun duration(key: String): Long? = optLong(key, -1).takeIf { it in 1..MAX_STAGE }
         val scan = getLong("s")
         val export = getLong("e")
         PerformanceHistoryEntry(
             getString("job"), getString("profile"),
             PerformanceWorkload(bin("duration", 4), bin("resolution", 4), bin("fps", 3), known("video", videoCodecs),
                 known("audio", audioCodecs), known("quality", qualities), known("format", formats), known("style", styles),
-                getBoolean("indexed"), getBoolean("fast"), getBoolean("hybrid"), bin("clipDuration", 4), bin("clipCount", 3)),
-            scan, export, scan + export, known("actual", methods), getInt("ver"), getLong("at")
+                getBoolean("indexed"), getBoolean("fast"), getBoolean("hybrid"), bin("clipDuration", 4), bin("clipCount", 3),
+                duration("inputMs"), optString("roi").takeIf { it.matches(roiPattern) }),
+            scan, export, scan + export, known("actual", methods), getInt("ver"), getLong("at"),
+            optInt("epoch", 0), duration("outputMs"), getBoolean("batch"),
+            optInt("lanes", -1).takeIf { it in 1..32 }, optInt("concurrent", -1).takeIf { it in 1..64 }
         )
     }
 
     companion object {
         private val lock = Any()
-        private const val KEY = "history"
+        // Bump only when measurement boundaries or runtime algorithms become incompatible.
+        const val TIMING_EPOCH = 1
         private const val SCHEMA = 1
+        private val roiPattern = Regex("[0-9a-f]{1,8}(:[0-9a-f]{1,8}){3}")
         private const val MAX_STAGE = 86_400_000L
         private val profiles = setOf("FAST_REUSE", "FAST", "FAST_TURBO_45", "HYPER_15", "HYPER_10")
         private val methods = setOf("copy", "transcoded", "mixed")
