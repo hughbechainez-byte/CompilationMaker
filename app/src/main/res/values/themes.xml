@@ -1,9 +1,14 @@
 <resources>
     <style name="Theme.CompilationMaker" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">#1e88e5</item>
+        <item name="colorPrimary">#1565c0</item>
         <item name="colorPrimaryVariant">#005cb2</item>
         <item name="colorOnPrimary">#ffffff</item>
         <item name="colorSecondary">#26a69a</item>
-        <item name="android:statusBarColor">#ffffff</item>
+        <item name="android:statusBarColor">?attr/colorSurface</item>
+    </style>
+    <style name="Widget.CompilationMaker.Button.Secondary" parent="Widget.MaterialComponents.Button.OutlinedButton">
+        <item name="android:textColor">?attr/colorOnSurface</item>
+        <item name="android:letterSpacing">0.01</item>
+        <item name="android:minHeight">48dp</item>
     </style>
 </resources>

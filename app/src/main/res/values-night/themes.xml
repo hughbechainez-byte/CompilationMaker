@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.CompilationMaker" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#90caf9</item>
+        <item name="colorPrimaryVariant">#64b5f6</item>
+        <item name="colorOnPrimary">#091f32</item>
+        <item name="colorSecondary">#80cbc4</item>
+        <item name="android:statusBarColor">?attr/colorSurface</item>
+    </style>
+</resources>
