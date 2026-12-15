@@ -149,12 +149,16 @@ class MediaRetrieverFrameSampler(
         var first = Long.MAX_VALUE
         var second = Long.MAX_VALUE
         var endpointUs: Long? = null
+        val bucketCounts = HashMap<Long, Int>()
         repeat(8_192) {
             context.ensureActive()
             if (android.os.SystemClock.elapsedRealtime() - started >= 60L) return null
             val sampleUs = extractor.sampleTime
             if (sampleUs < 0L) return null
             val ptsMs = sampleUs / 1_000L
+            if (ptsMs >= lastPtsMs && ptsMs - lastPtsMs <= 250L) {
+                bucketCounts[ptsMs] = ((bucketCounts[ptsMs] ?: 0) + 1).coerceAtMost(2)
+            }
             if (ptsMs == lastPtsMs) {
                 if (endpointUs != null && endpointUs != sampleUs) return null
                 endpointUs = sampleUs
@@ -173,7 +177,9 @@ class MediaRetrieverFrameSampler(
                     (first != Long.MAX_VALUE && first - endpoint < 1_000L) ||
                     (second != Long.MAX_VALUE && (second - endpoint >= 250_000L || second - first < 1_000L))) return null
                 val following = listOf(first, second).filter { it != Long.MAX_VALUE }.map { it / 1_000L }
-                if (following.size == 2 && following[0] == following[1]) return null
+                // Include every decoded-order stamp, even after the first two minima
+                // and including duplicate raw timestamps. Only unique ms buckets qualify.
+                if (bucketCounts[lastPtsMs] != 1 || following.any { bucketCounts[it] != 1 }) return null
                 return BracketEndpointEvidence(following, first == Long.MAX_VALUE)
             }
         }
