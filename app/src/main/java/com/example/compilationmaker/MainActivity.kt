@@ -329,7 +329,7 @@ class MainActivity : AppCompatActivity() {
     private val qualityOptions = orderSelectorOptions(ExportQuality.entries, emptyMap()) { it.ordinal }
     private val formatOptions = orderSelectorOptions(ExportFormat.entries, emptyMap()) { it.ordinal }
     private val transitionStyleOptions = orderSelectorOptions(TransitionStyle.entries, emptyMap()) { it.ordinal }
-    private val checkpointProfiles = orderSelectorOptions(compilationScanProfiles(), emptyMap()) { it.scannerProfileId }
+    private var checkpointProfiles = compilationScanProfiles()
     private val compilationWorkName = CompilationJobContract.UNIQUE_WORK_NAME
     private val progressNotificationChannelId = COMPILATION_NOTIFICATION_CHANNEL_ID
     private val progressNotificationId = ACTIVITY_PROGRESS_NOTIFICATION_ID
@@ -385,6 +385,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshPersonalTimings()
         if (pendingCompilationFile?.isFile == false) clearPendingCompilationPreview(deleteFile = false)
         refreshCompletionControls()
         checkForUpdates()
@@ -552,15 +553,7 @@ class MainActivity : AppCompatActivity() {
             formatOptions.map { it.label },
         )
         formatSpinner.setSelection(selectorPosition(formatOptions, null, ExportFormat.Mp4.ordinal) { it.ordinal }, false)
-        scanSpeedSpinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_item,
-            checkpointProfiles.map { it.label },
-        )
-        val savedProfile = profilePrefs.getString("profile","FAST_REUSE")
-        val profileIndex = selectorPosition(checkpointProfiles, savedProfile, "FAST_REUSE") { it.scannerProfileId }
-        scanSpeedSpinner.setSelection(profileIndex, false)
-        binding.turboRiskHint.visibility = if (checkpointProfiles[profileIndex].scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")) View.VISIBLE else View.GONE
+        applyScanHistory(emptyList())
         scanSpeedSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -568,6 +561,7 @@ class MainActivity : AppCompatActivity() {
                 binding.turboRiskHint.visibility = if (checkpointProfiles[position].scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")) View.VISIBLE else View.GONE
             }
         }
+        binding.personalTimingsButton.setOnClickListener { refreshPersonalTimings(showReport = true) }
         transitionStyleSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
@@ -981,6 +975,81 @@ class MainActivity : AppCompatActivity() {
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { showBatchError(e) }
         }
+    }
+
+    private fun refreshPersonalTimings(showReport: Boolean = false) {
+        if (!::scanSpeedSpinner.isInitialized) return
+        lifecycleScope.launch {
+            val history = withContext(Dispatchers.IO) { LocalPerformanceHistory(applicationContext).snapshot() }
+            applyScanHistory(history)
+            if (showReport) showPersonalTimings(history)
+        }
+    }
+
+    private fun latestTimingContext(history: List<PerformanceHistoryEntry>) =
+        history.filter { it.hasComparableTiming(BuildConfig.VERSION_CODE) }
+            .maxByOrNull { it.completedAtMs }
+
+    private fun applyScanHistory(history: List<PerformanceHistoryEntry>) {
+        val selectedId = profilePrefs.getString("profile", "FAST_REUSE")
+        val context = latestTimingContext(history)
+        val matched = history.filter { it.hasComparableTiming(BuildConfig.VERSION_CODE) && it.workload == context?.workload }
+        val times = localTimingOrder(matched, { it.totalMs }, { it.profileId })
+        val used = history.map { it.profileId }.toSet()
+        checkpointProfiles = orderSelectorOptions(compilationScanProfiles(), times) { it.scannerProfileId }
+        val listener = scanSpeedSpinner.onItemSelectedListener
+        scanSpeedSpinner.onItemSelectedListener = null
+        scanSpeedSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item,
+            checkpointProfiles.map { localTimingLabel(it.scannerProfileId, it.label, used, times) })
+        val position = selectorPosition(checkpointProfiles, selectedId, "FAST_REUSE") { it.scannerProfileId }
+        scanSpeedSpinner.setSelection(position, false)
+        scanSpeedSpinner.onItemSelectedListener = listener
+        binding.turboRiskHint.visibility =
+            if (checkpointProfiles[position].scannerProfileId in setOf("FAST_TURBO_45", "HYPER_15", "HYPER_10"))
+                View.VISIBLE else View.GONE
+        binding.personalTimingHint.text = if (context == null) "Personal order: No comparable runs"
+            else "Personal order: last comparable job (${inputDurationLabel(context.workload.inputDurationBucket)} input; scan + export)"
+        binding.labReferenceHint.text = formatLabReference(null) { it }
+    }
+
+    private fun inputDurationLabel(bucket: Int?) = when (bucket) {
+        0 -> "under 5 min"
+        1 -> "5–20 min"
+        2 -> "20–45 min"
+        3 -> "45–75 min"
+        4 -> "75 min or longer"
+        else -> "unknown duration"
+    }
+
+    private fun showPersonalTimings(history: List<PerformanceHistoryEntry>) {
+        val context = latestTimingContext(history)
+        val message = if (context == null) {
+            "No comparable runs in this app version. Only completed compilations on this device count."
+        } else {
+            val rows = history.filter {
+                it.hasComparableTiming(BuildConfig.VERSION_CODE) &&
+                    it.profileId == context.profileId &&
+                    it.workload.copy(fast = context.workload.fast, hybrid = context.workload.hybrid) == context.workload
+            }
+            fun mode(e: PerformanceHistoryEntry) = when {
+                e.workload.hybrid -> "Hybrid"
+                e.workload.fast -> "Fast copy requested"
+                else -> "Standard"
+            }
+            val options = listOf("Standard", "Fast copy requested", "Hybrid")
+            val used = history.map(::mode).toSet()
+            fun section(title: String, metric: (PerformanceHistoryEntry) -> Long): String {
+                val times = localTimingOrder(rows, metric, ::mode)
+                return title + "\n" + orderSelectorOptions(options, times) { it }
+                    .joinToString("\n") { localTimingLabel(it, it, used, times) }
+            }
+            "Last comparable job: ${inputDurationLabel(context.workload.inputDurationBucket)} input, " +
+                "${context.profileId}, v${BuildConfig.VERSION_NAME}. Export modes requested; an export may fall back.\n\n" +
+                section("Compile (scan + export)", { it.totalMs }) + "\n\n" +
+                section("Export only", { it.exportMs })
+        }
+        AlertDialog.Builder(this).setTitle("Personal compilation timings")
+            .setMessage(message).setPositiveButton("Close", null).show()
     }
 
     private fun selectedCheckpointProfile(): ScanProfile {

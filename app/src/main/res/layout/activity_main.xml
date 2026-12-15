@@ -20,6 +20,9 @@
             <androidx.appcompat.widget.SwitchCompat android:id="@+id/fastExportSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Fast stream-copy export · approximate cuts"/>
             <TextView android:id="@+id/scanIntervalLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Scan method" android:textStyle="bold" android:layout_marginTop="16dp" android:labelFor="@+id/scanSpeedPicker"/>
             <Spinner android:id="@+id/scanSpeedPicker" android:layout_width="match_parent" android:layout_height="48dp"/>
+            <TextView android:id="@+id/personalTimingHint" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="12sp" />
+            <TextView android:id="@+id/labReferenceHint" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="12sp" />
+            <Button android:id="@+id/personalTimingsButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Compare compile and export timings" android:textAllCaps="false" />
             <TextView android:id="@+id/turboRiskHint" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Experimental: may miss brief or small number changes. Originals are kept. Exact exports are unchanged." android:textSize="12sp" android:visibility="gone"/>
             <TextView android:id="@+id/transitionStyleLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Transitions" android:textStyle="bold" android:layout_marginTop="16dp" android:labelFor="@+id/transitionStylePicker"/>
             <Spinner android:id="@+id/transitionStylePicker" android:layout_width="match_parent" android:layout_height="48dp"/>
