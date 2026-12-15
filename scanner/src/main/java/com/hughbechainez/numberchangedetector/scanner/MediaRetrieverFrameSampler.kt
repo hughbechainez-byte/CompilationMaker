@@ -141,6 +141,7 @@ class MediaRetrieverFrameSampler(
     override suspend fun bracketEndpointEvidence(lastPtsMs: Long): BracketEndpointEvidence? {
         // Only use the already-open, selected track; do not open a new/content source
         // for an optional correction. Without seeing EOF, decode order proves nothing.
+        if (metadata.durationMs !in 1L..MAX_ENDPOINT_PROOF_SOURCE_MS) return null
         val extractor = persistentExtractor ?: return null
         val context = kotlinx.coroutines.currentCoroutineContext()
         val started = android.os.SystemClock.elapsedRealtime()
@@ -150,9 +151,11 @@ class MediaRetrieverFrameSampler(
         var second = Long.MAX_VALUE
         var endpointUs: Long? = null
         val bucketCounts = HashMap<Long, Int>()
-        repeat(8_192) {
-            context.ensureActive()
-            if (android.os.SystemClock.elapsedRealtime() - started >= 60L) return null
+        repeat(MAX_ENDPOINT_PROOF_SAMPLES) { index ->
+            if (index % 32 == 0) {
+                context.ensureActive()
+                if (android.os.SystemClock.elapsedRealtime() - started >= ENDPOINT_PROOF_BUDGET_MS) return null
+            }
             val sampleUs = extractor.sampleTime
             if (sampleUs < 0L) return null
             val ptsMs = sampleUs / 1_000L
@@ -173,7 +176,7 @@ class MediaRetrieverFrameSampler(
             }
             if (!extractor.advance()) {
                 val endpoint = endpointUs ?: return null
-                if (android.os.SystemClock.elapsedRealtime() - started >= 60L ||
+                if (android.os.SystemClock.elapsedRealtime() - started >= ENDPOINT_PROOF_BUDGET_MS ||
                     (first != Long.MAX_VALUE && first - endpoint < 1_000L) ||
                     (second != Long.MAX_VALUE && (second - endpoint >= 250_000L || second - first < 1_000L))) return null
                 val following = listOf(first, second).filter { it != Long.MAX_VALUE }.map { it / 1_000L }
@@ -253,5 +256,9 @@ class MediaRetrieverFrameSampler(
     private companion object {
         const val MAX_REFINEMENT_SAMPLES = 200_000
         const val MAX_CODEC_HARD_FAILURES = 3
+        // Optional whole-track proof is deliberately limited to short sources.
+        const val MAX_ENDPOINT_PROOF_SOURCE_MS = 90_000L
+        const val MAX_ENDPOINT_PROOF_SAMPLES = 8_192
+        const val ENDPOINT_PROOF_BUDGET_MS = 350L
     }
 }
