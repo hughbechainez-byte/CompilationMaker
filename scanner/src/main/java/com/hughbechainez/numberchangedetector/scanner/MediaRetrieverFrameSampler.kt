@@ -1,6 +1,7 @@
 package com.hughbechainez.numberchangedetector.scanner
 
 import android.content.Context
+import kotlinx.coroutines.ensureActive
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -135,6 +136,66 @@ class MediaRetrieverFrameSampler(
 
     private fun addCodecDiagnostic(key: String, value: Long = 1L) {
         codecDiagnosticMetrics[key] = (codecDiagnosticMetrics[key] ?: 0L) + value
+    }
+
+    override suspend fun bracketEndpointEvidence(lastPtsMs: Long): BracketEndpointEvidence? {
+        // Only use the already-open, selected track; do not open a new/content source
+        // for an optional correction. Without seeing EOF, decode order proves nothing.
+        val extractor = persistentExtractor ?: return null
+        val context = kotlinx.coroutines.currentCoroutineContext()
+        val started = android.os.SystemClock.elapsedRealtime()
+        context.ensureActive()
+        extractor.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        var first = Long.MAX_VALUE
+        var second = Long.MAX_VALUE
+        var endpointUs: Long? = null
+        repeat(8_192) {
+            context.ensureActive()
+            if (android.os.SystemClock.elapsedRealtime() - started >= 60L) return null
+            val sampleUs = extractor.sampleTime
+            if (sampleUs < 0L) return null
+            val ptsMs = sampleUs / 1_000L
+            if (ptsMs == lastPtsMs) {
+                if (endpointUs != null && endpointUs != sampleUs) return null
+                endpointUs = sampleUs
+            }
+            if (ptsMs > lastPtsMs) {
+                if (sampleUs < first) {
+                    second = first
+                    first = sampleUs
+                } else if (sampleUs > first && sampleUs < second) {
+                    second = sampleUs
+                }
+            }
+            if (!extractor.advance()) {
+                val endpoint = endpointUs ?: return null
+                if (android.os.SystemClock.elapsedRealtime() - started >= 60L ||
+                    (first != Long.MAX_VALUE && first - endpoint < 1_000L) ||
+                    (second != Long.MAX_VALUE && (second - endpoint >= 250_000L || second - first < 1_000L))) return null
+                val following = listOf(first, second).filter { it != Long.MAX_VALUE }.map { it / 1_000L }
+                if (following.size == 2 && following[0] == following[1]) return null
+                return BracketEndpointEvidence(following, first == Long.MAX_VALUE)
+            }
+        }
+        return null
+    }
+
+    internal fun newEndpointProofSampler(): FrameSampler {
+        val owner = this
+        val decoder = PersistentCodecSampler(appContext, sourceUri)
+        try {
+            decodeRoi?.let { decoder.bindDecodeRoi(it, metadata.rotationDegrees) }
+            return object : FrameSampler by owner {
+                override suspend fun frameAt(timeMs: Long, targetWidthPx: Int, exactPresentationTime: Boolean,
+                    keyframeOnly: Boolean): FrameSample? =
+                    decoder.frame(timeMs, targetWidthPx, owner.metadata.rotationDegrees)
+
+                override fun close() = decoder.close()
+            }
+        } catch (failure: Throwable) {
+            runCatching { decoder.close() }
+            throw failure
+        }
     }
 
     override fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long> {

@@ -78,7 +78,8 @@ data class DigitEvidence(
     val branch: String,
     val status: DigitRecognitionStatus,
     val elapsedMs: Long,
-    val topologyDecision: String? = null
+    val topologyDecision: String? = null,
+    val exactCodecPts: Boolean = false
 )
 
 data class StatePoint(
@@ -175,6 +176,8 @@ data class FrameSample(
     }
 }
 
+data class BracketEndpointEvidence(val nextPtsMs: List<Long>, val provenSourceEnd: Boolean)
+
 interface FrameSampler : AutoCloseable {
     val metadata: SourceVideoMetadata
     suspend fun frameAt(
@@ -186,6 +189,7 @@ interface FrameSampler : AutoCloseable {
     fun enableIndexedRefinement() {}
     fun bindDecodeRoi(window: ScanWindow) {}
     fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long>
+    suspend fun bracketEndpointEvidence(lastPtsMs: Long): BracketEndpointEvidence? = null
     fun currentPtsIndex(): PtsIndex? = null
 }
 

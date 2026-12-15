@@ -30,7 +30,8 @@ class CornerNumberTransitionDetector(
         val exactCache: HashMap<Long, DigitEvidence> = HashMap(),
         val aggressiveSatisfied: MutableSet<Long> = HashSet(),
         val pixels: RoiRecognitionCache = RoiRecognitionCache(),
-        val owned: Boolean = true
+        val owned: Boolean = true,
+        val allowPixelReuse: Boolean = true
     ) : AutoCloseable {
         var lastCoarseThumb: IntArray? = null
         var lastCoarseEvidence: DigitEvidence? = null
@@ -217,7 +218,7 @@ class CornerNumberTransitionDetector(
                         if (!frame.roiAlreadyApplied) count("cropWorkMs", now() - cropStarted)
                         try {
                             val shape = if (reusePixels && !exactPresentationTime) coarseOverlays.shape(cropped) else null
-                            if (reusePixels) {
+                            if (reusePixels && lane.allowPixelReuse) {
                                 val samePixels = lane.pixels.match(cropped, aggressive)
                                 val previous = samePixels ?: coarseOverlays.match(shape)
 
@@ -227,7 +228,8 @@ class CornerNumberTransitionDetector(
                                         requestedTimeMs = safeTime,
                                         actualFramePtsMs = frame.presentationTimeMs.takeIf { exactPresentationTime },
                                         branch = if (samePixels != null) "identical-roi" else "confirmed-coarse-overlay",
-                                        elapsedMs = 0
+                                        elapsedMs = 0,
+                                        exactCodecPts = exactPresentationTime && frame.provider == "mediaCodec"
                                     ).also {
                                         cache[safeTime] = it
                                         if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
@@ -275,7 +277,8 @@ class CornerNumberTransitionDetector(
                                         return previousEvidence!!.copy(
                                             requestedTimeMs = safeTime,
                                             actualFramePtsMs = frame.presentationTimeMs,
-                                            elapsedMs = 0L
+                                            elapsedMs = 0L,
+                                            exactCodecPts = exactPresentationTime && frame.provider == "mediaCodec"
                                         ).also { cache[safeTime] = it }
                                     }
                                 }
@@ -327,7 +330,8 @@ class CornerNumberTransitionDetector(
                                     branch = recognition.branch,
                                     status = recognition.status,
                                     elapsedMs = recognition.elapsedMs,
-                                    topologyDecision = recognition.topologyDecision?.name
+                                    topologyDecision = recognition.topologyDecision?.name,
+                                    exactCodecPts = exactPresentationTime && frame.provider == "mediaCodec"
                                 )
                                 if (!exactPresentationTime && currentCoarseThumb != null) {
                                     lane.lastCoarseThumb = currentCoarseThumb
@@ -340,7 +344,7 @@ class CornerNumberTransitionDetector(
                                         cache[safeTime] = it
                                         if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
                                     }
-                                    if (reusePixels) {
+                                    if (reusePixels && lane.allowPixelReuse) {
                                         lane.pixels.remember(it)
                                         coarseOverlays.observe(shape, it)
                                     }
@@ -452,6 +456,20 @@ class CornerNumberTransitionDetector(
                             durationMs = metadata.durationMs,
                             recognize = { timeMs, exact, aggressive, prefetched ->
                                 recognizeWithLane(lane, timeMs, exact, aggressive, prefetched)
+                            },
+                            endpointProofReads = { stamps ->
+                                val sourceSampler = lane.sampler as? MediaRetrieverFrameSampler
+                                if (sourceSampler == null) emptyMap() else {
+                                    sourceSampler.newEndpointProofSampler().use { proofSampler ->
+                                        recognizerFactory().use { proofRecognizer ->
+                                            val proofLane = RecognitionLane(
+                                                proofSampler, proofRecognizer, lane.targetFrameWidthPx,
+                                                allowPixelReuse = false, owned = false
+                                            )
+                                            stamps.associateWith { time -> recognizeWithLane(proofLane, time, true, true) }
+                                        }
+                                    }
+                                }
                             },
                             emitCore = ::emitCore,
                             countMetric = ::count,
@@ -769,6 +787,7 @@ class CornerNumberTransitionDetector(
         durationMs: Long,
         recognize: suspend (Long, Boolean, Boolean, FrameSample?) -> DigitEvidence,
         targetFrameWidthPx: Int,
+        endpointProofReads: suspend (List<Long>) -> Map<Long, DigitEvidence>,
         emitCore: suspend (CoreActivityEvent) -> Unit,
         countMetric: (String, Long) -> Unit,
         countDecodedFrame: () -> Unit,
@@ -807,6 +826,7 @@ class CornerNumberTransitionDetector(
                 requestedTimeMs = bracket.startMs
             )
         )
+        val hasRealPresentationTimes = sampleTimes.isNotEmpty()
         if (sampleTimes.isEmpty()) {
             sampleTimes = generateFallbackTimes(bracket.startMs, bracket.endMs, durationMs)
             emitCore(
@@ -824,6 +844,7 @@ class CornerNumberTransitionDetector(
         val observed = LinkedHashMap<Long, DigitEvidence>()
         val prefetchedFrames = LinkedHashMap<Long, FrameSample>()
         val boundaryProbes = BoundaryProbeMemo<Long>(bracket.toNumber)
+        var endpointConfirmation: Boolean? = null
         suspend fun valueAt(index: Int): BoundaryRead? {
             val time = sampleTimes[index]
             return boundaryProbes.probe(time) { attempt ->
@@ -909,6 +930,44 @@ class CornerNumberTransitionDetector(
                             countDecodedFrame()
                         }
                     }
+                },
+                confirmBracketEndpoint = confirm@{ index ->
+                    endpointConfirmation?.let { return@confirm it }
+                    val endpoint = sampleTimes[index]
+                    val exactEndpoint = observed[endpoint]
+                    val endpointEvidence = if (hasRealPresentationTimes &&
+                        exactEndpoint?.actualFramePtsMs == endpoint && exactEndpoint?.exactCodecPts == true
+                    ) try {
+                        countMetric("endpointProofAttempts", 1L)
+                        sampler.bracketEndpointEvidence(endpoint)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: RuntimeException) {
+                        null
+                    } else null
+                    if (endpointEvidence == null || endpointEvidence.nextPtsMs.size < 2) {
+                        countMetric("endpointProofUnavailable", 1L)
+                    }
+                    val accepted = try {
+                        val stamps = endpointEvidence?.nextPtsMs.orEmpty()
+                        val proof = if (stamps.size == 2) endpointProofReads(stamps) else emptyMap()
+                        confirmsBracketEndpoint(endpoint, endpointEvidence) { time ->
+                            val evidence = proof[time]
+                            if (evidence != null && evidence.actualFramePtsMs == time && evidence.exactCodecPts &&
+                                evidence.status == DigitRecognitionStatus.PARSED &&
+                                evidence.parsedNumber != null && evidence.confidence >= 0.85f
+                            ) classifyBoundaryRead(evidence.status, evidence.parsedNumber, bracket.toNumber)
+                            else null
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        countMetric("endpointProofUnavailable", 1L)
+                        true
+                    }
+                    if (!accepted) countMetric("endpointProofRejected", 1L)
+                    endpointConfirmation = accepted
+                    accepted
                 },
                 beforeConfirmationProbe = { index, range ->
                     emitCore(

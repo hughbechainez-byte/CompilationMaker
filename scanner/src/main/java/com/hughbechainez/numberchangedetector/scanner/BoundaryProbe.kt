@@ -66,6 +66,7 @@ internal suspend fun findFirstPersistentBoundary(
     groupNegativeProbes: Boolean = false,
     beforeProbe: suspend (index: Int, range: IntRange) -> Unit = { _, _ -> },
     inconclusive: MutableSet<Int> = HashSet(),
+    confirmBracketEndpoint: suspend (Int) -> Boolean = { true },
     probeAt: suspend (Int) -> BoundaryRead?
 ): Int? {
     if (searchStart > searchEnd) return null
@@ -88,7 +89,7 @@ internal suspend fun findFirstPersistentBoundary(
             }
         }
         if (probe(index) != BoundaryRead.Target) continue
-        if (index == sourceLastIndex) return index
+        if (index == sourceLastIndex && confirmBracketEndpoint(index)) return index
         val confirmationEnd = minOf(searchEnd, index + 2)
         for (next in (index + 1)..confirmationEnd) {
             if (probe(next) == BoundaryRead.Target) return index
@@ -102,6 +103,7 @@ internal suspend fun acceptConfirmation(
     sourceLastIndex: Int,
     groupNegativeProbes: Boolean,
     beforeProbe: suspend (index: Int, range: IntRange) -> Unit = { _, _ -> },
+    confirmBracketEndpoint: suspend (Int) -> Boolean = { true },
     probe: suspend (Int) -> BoundaryRead?
 ): Int? {
     val inconclusive = HashSet<Int>()
@@ -113,6 +115,7 @@ internal suspend fun acceptConfirmation(
             groupNegativeProbes = groupNegativeProbes,
             beforeProbe = beforeProbe,
             inconclusive = inconclusive,
+            confirmBracketEndpoint = confirmBracketEndpoint,
             probeAt = probe
         ) ?: continue
         if (inconclusive.any { it < found }) return null
@@ -130,7 +133,8 @@ internal suspend fun locateRefinedBoundary(
     probe: suspend (index: Int) -> BoundaryRead?,
     beforeBinaryRead: suspend (middle: Int, low: Int, high: Int, coarse: Boolean) -> Unit = { _, _, _, _ -> },
     betweenPasses: suspend (low: Int, high: Int) -> Unit = { _, _ -> },
-    beforeConfirmationProbe: suspend (index: Int, range: IntRange) -> Unit = { _, _ -> }
+    beforeConfirmationProbe: suspend (index: Int, range: IntRange) -> Unit = { _, _ -> },
+    confirmBracketEndpoint: suspend (Int) -> Boolean = { true }
 ): Int? {
     require(sampleCount > 0 && sourceLastIndex == sampleCount - 1)
     var low = 0
@@ -155,6 +159,23 @@ internal suspend fun locateRefinedBoundary(
         sourceLastIndex = sourceLastIndex,
         groupNegativeProbes = groupNegativeProbes,
         beforeProbe = beforeConfirmationProbe,
+        confirmBracketEndpoint = confirmBracketEndpoint,
         probe = probe
     )
+}
+
+internal suspend fun confirmsBracketEndpoint(
+    endpointMs: Long,
+    evidence: BracketEndpointEvidence?,
+    read: suspend (Long) -> BoundaryRead?
+): Boolean {
+    // Until two distinct exact reads disprove persistence, keep the published
+    // endpoint behavior for unknown, unsupported, sparse, and true EOF cases.
+    if (evidence == null || evidence.provenSourceEnd) return true
+    val following = evidence.nextPtsMs.asSequence().filter { it > endpointMs }.distinct().take(2).toList()
+    if (following.size < 2 || following[0] >= following[1]) return true
+    for (pts in following) {
+        if (read(pts) != BoundaryRead.NotTarget) return true
+    }
+    return false
 }

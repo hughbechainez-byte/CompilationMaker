@@ -110,11 +110,13 @@ class BoundaryProbeTest {
             for (start in 0..8) for (end in start..8) {
                 assertEquals(
                     findFirstPersistentTargetIndex(start, end, 8, 7, groupNegativeProbes = false, valueAt = value),
-                    findFirstPersistentBoundary(start, end, 8, groupNegativeProbes = false, probeAt = probe)
+                    findFirstPersistentBoundary(start, end, 8, groupNegativeProbes = false,
+                        confirmBracketEndpoint = { it == 8 }, probeAt = probe)
                 )
                 assertEquals(
                     findFirstPersistentTargetIndex(start, end, 8, 7, groupNegativeProbes = true, valueAt = value),
-                    findFirstPersistentBoundary(start, end, 8, groupNegativeProbes = true, probeAt = probe)
+                    findFirstPersistentBoundary(start, end, 8, groupNegativeProbes = true,
+                        confirmBracketEndpoint = { it == 8 }, probeAt = probe)
                 )
             }
         }
