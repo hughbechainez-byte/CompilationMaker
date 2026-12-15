@@ -560,8 +560,10 @@ class MainActivity : AppCompatActivity() {
         scanSpeedSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                profilePrefs.edit().putString("profile",checkpointProfiles[position].scannerProfileId).apply()
-                binding.turboRiskHint.visibility = if (checkpointProfiles[position].scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")) View.VISIBLE else View.GONE
+                checkpointProfiles.getOrNull(position)?.scannerProfileId?.let {
+                    profilePrefs.edit().putString("profile", it).apply()
+                }
+                binding.turboRiskHint.visibility = if (checkpointProfiles.getOrNull(position)?.scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")) View.VISIBLE else View.GONE
             }
         }
         binding.personalTimingsButton.setOnClickListener { refreshPersonalTimings(showReport = true) }
@@ -1072,16 +1074,16 @@ class MainActivity : AppCompatActivity() {
         val times = localTimingOrder(matched, { it.totalMs }, { it.profileId })
         val used = history.map { it.profileId }.toSet()
         val sampleCounts = matched.groupingBy { it.profileId }.eachCount()
-        checkpointProfiles = orderSelectorOptions(compilationScanProfiles().toList(), times) { it.scannerProfileId }
+        checkpointProfiles = orderSelectorOptions(compilationScanProfiles().toList(), times) { it.scannerProfileId.orEmpty() }
         val listener = scanSpeedSpinner.onItemSelectedListener
         scanSpeedSpinner.onItemSelectedListener = null
         scanSpeedSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item,
-            checkpointProfiles.map { localTimingLabel(it.scannerProfileId, it.label, used, times, sampleCounts) })
-        val position = selectorPosition(checkpointProfiles, selectedId, "FAST_REUSE") { it.scannerProfileId }
+            checkpointProfiles.map { localTimingLabel(it.scannerProfileId.orEmpty(), it.label, used, times, sampleCounts) })
+        val position = selectorPosition(checkpointProfiles, selectedId, "FAST_REUSE") { it.scannerProfileId.orEmpty() }
         scanSpeedSpinner.setSelection(position, false)
         scanSpeedSpinner.onItemSelectedListener = listener
         binding.turboRiskHint.visibility =
-            if (checkpointProfiles[position].scannerProfileId in setOf("FAST_TURBO_45", "HYPER_15", "HYPER_10"))
+            if (checkpointProfiles.getOrNull(position)?.scannerProfileId in setOf("FAST_TURBO_45", "HYPER_15", "HYPER_10"))
                 View.VISIBLE else View.GONE
         binding.personalTimingHint.text = if (context == null) "Personal order: No comparable runs"
             else if (selectedInput) "Personal order: similar selected video; scan + export"
@@ -1131,7 +1133,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectedCheckpointProfile(): ScanProfile {
-        val fallback = selectorPosition(checkpointProfiles, null, "FAST_REUSE") { it.scannerProfileId }
+        val fallback = selectorPosition(checkpointProfiles, null, "FAST_REUSE") { it.scannerProfileId.orEmpty() }
         return checkpointProfiles.getOrElse(scanSpeedSpinner.selectedItemPosition) { checkpointProfiles[fallback] }
     }
 
