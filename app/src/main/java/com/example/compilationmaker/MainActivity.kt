@@ -1042,8 +1042,8 @@ class MainActivity : AppCompatActivity() {
             binding.hybridExportSwitch.isChecked)
         val roi = PerformanceHistoryBuckets.roiKey(scanArea)
         timingRefreshJob = lifecycleScope.launch {
-            val (history, media) = withContext(Dispatchers.IO) {
-                LocalPerformanceHistory(applicationContext).snapshot() to
+            val (historySnapshot, media) = withContext(Dispatchers.IO) {
+                LocalPerformanceHistory(applicationContext).readSnapshot() to
                     source?.takeUnless { isBatch }?.let(::readSelectedTimingMedia)
             }
             if (token != timingRefreshToken || source != selectedVideoUri || isBatch != (selectedBatchUris.size > 1)) {
@@ -1067,7 +1067,7 @@ class MainActivity : AppCompatActivity() {
                     Triple(w.indexed, w.fast, w.hybrid) == flags && w.roiKey == roi
             }.toList()
             val context = eligible.maxByOrNull { it.completedAtMs }
-            applyScanHistory(history, context, source != null)
+            applyScanHistory(history, context, source != null, historySnapshot.attemptedProfileIds)
             if (showReport) {
                 val scanId = selectedCheckpointProfile().scannerProfileId
                 val reportContext = eligible.filter { it.profileId == scanId }.maxByOrNull { it.completedAtMs }
@@ -1080,12 +1080,13 @@ class MainActivity : AppCompatActivity() {
         history: List<PerformanceHistoryEntry>,
         context: PerformanceHistoryEntry? = null,
         selectedInput: Boolean = false,
+        attemptedProfiles: Set<String> = emptySet(),
     ) {
         val selectedId = profilePrefs.getString("profile", "FAST_REUSE")
         val matched = history.filter { row -> context != null && row.hasComparableTiming() &&
             comparableTimingWorkloads(row.workload, context.workload) && comparableTimingRuns(row, context) }
         val times = localTimingOrder(matched, { it.totalMs }, { it.profileId })
-        val used = history.map { it.profileId }.toSet()
+        val used = attemptedProfiles + history.map { it.profileId }
         val sampleCounts = matched.groupingBy { it.profileId }.eachCount()
         checkpointProfiles = orderSelectorOptions(compilationScanProfiles().toList(), times) { it.scannerProfileId.orEmpty() }
         val listener = scanSpeedSpinner.onItemSelectedListener
