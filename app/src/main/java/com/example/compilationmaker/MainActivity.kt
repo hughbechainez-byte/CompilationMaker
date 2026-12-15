@@ -1101,7 +1101,9 @@ class MainActivity : AppCompatActivity() {
             else if (selectedInput && context.batch) "Personal order: similar first batch video; per-item scan + export"
             else if (selectedInput) "Personal order: similar selected video; scan + export"
             else "Personal order: last comparable job (${inputDurationLabel(context.workload.inputDurationBucket)} input; scan + export)"
-        binding.labReferenceHint.text = formatLabReference(null) { it }
+        binding.labReferenceHint.text = formatLabReference(ordinaryScanLabReference) { id ->
+            compilationScanProfiles().firstOrNull { it.scannerProfileId == id }?.label ?: id
+        } + ". All five matched the exact cuts in this test."
     }
 
     private fun inputDurationLabel(bucket: Int?) = when (bucket) {

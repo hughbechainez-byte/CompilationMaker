@@ -26,5 +26,18 @@ internal fun formatLabReference(reference: LabReference?, labelFor: (String) -> 
     val options = reference.winners.sorted().joinToString(", ", transform = labelFor)
     val result = if (reference.winners.size > 1) "Fastest tie: $options" else "Fastest: $options"
     val (workload, device, version) = reference.context
-    return "Lab reference · $result, ${reference.medianMs} ms median · $workload · $device · $version"
+    val elapsed = if (reference.medianMs < 1_000) reference.medianMs.toString() + " ms" else friendlyTiming(reference.medianMs)
+    return "Lab reference · $result, $elapsed median · $workload · $device · $version"
+}
+/** Three interleaved measured runs per profile; lab data never enters user history. */
+internal val ordinaryScanLabReference: LabReference? = run {
+    val context = LabTimingContext("130s input; scan + export", "Android 15 emulator", "0.17.85")
+    val rows = listOf(
+        LabTiming("FAST", context, 9050L, 3),
+        LabTiming("FAST_REUSE", context, 8749L, 3),
+        LabTiming("FAST_TURBO_45", context, 9265L, 3),
+        LabTiming("HYPER_15", context, 13907L, 3),
+        LabTiming("HYPER_10", context, 8993L, 3),
+    )
+    selectLabReference(rows.map { it.optionId }.toSet(), context, rows)
 }
