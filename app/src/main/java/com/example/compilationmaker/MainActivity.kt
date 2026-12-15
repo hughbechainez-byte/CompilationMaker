@@ -438,11 +438,12 @@ class MainActivity : AppCompatActivity() {
         binding.benchmarkButton.setOnClickListener { showBenchmarks() }
         binding.versionManagerButton.setOnClickListener { openVersionManager() }
         binding.hybridExportSwitch.isChecked = profilePrefs.getBoolean("hybridExport",false)
-        binding.hybridExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("hybridExport",v).apply(); if(v) binding.fastExportSwitch.isChecked=false }
+        binding.hybridExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("hybridExport",v).apply(); if(v) binding.fastExportSwitch.isChecked=false; updateExportModeSummary() }
         binding.indexedRefinementSwitch.isChecked = profilePrefs.getBoolean("indexed",false)
         binding.indexedRefinementSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("indexed",v).apply() }
         binding.fastExportSwitch.isChecked = profilePrefs.getBoolean("fastExport",false)
-        binding.fastExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("fastExport",v).apply(); if(v) binding.hybridExportSwitch.isChecked=false }
+        binding.fastExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("fastExport",v).apply(); if(v) binding.hybridExportSwitch.isChecked=false; updateExportModeSummary() }
+        updateExportModeSummary()
         binding.batchResultsButton.setOnClickListener { showBatchHistory() }
         setUpCompletionControls()
 
@@ -977,6 +978,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateExportModeSummary() {
+        binding.exportModeSummary.text = when {
+            binding.hybridExportSwitch.isChecked -> "Selected: Hybrid trim (experimental). May fall back to standard export."
+            binding.fastExportSwitch.isChecked -> "Selected: Fast stream copy. Cut points may be approximate."
+            else -> "Selected: Standard export. Turn on an option below to change it."
+        }
+    }
     private fun refreshPersonalTimings(showReport: Boolean = false) {
         if (!::scanSpeedSpinner.isInitialized) return
         lifecycleScope.launch {
