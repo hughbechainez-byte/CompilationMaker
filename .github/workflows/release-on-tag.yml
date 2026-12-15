@@ -47,7 +47,18 @@ jobs:
           COMPILATIONMAKER_KEY_ALIAS: ${{ secrets.COMPILATIONMAKER_KEY_ALIAS }}
           COMPILATIONMAKER_KEY_PASSWORD: ${{ secrets.COMPILATIONMAKER_KEY_PASSWORD }}
         run: |
-          ./gradlew clean assembleDebug assembleRelease test :app:assembleReleaseAndroidTest
+          set -o pipefail
+          build_log="$RUNNER_TEMP/compilationmaker-gradle.log"
+          for attempt in 1 2 3; do
+            if ./gradlew clean assembleDebug assembleRelease test :app:assembleReleaseAndroidTest 2>&1 | tee "$build_log"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -Eq 'Received status code 429|HTTP 429|Too Many Requests' "$build_log"; then
+              exit 1
+            fi
+            echo "A dependency repository is rate limiting CI (429), retry $attempt of 2 after a short backoff."
+            sleep "$((attempt * 30))"
+          done
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/CompilationMaker-$RELEASE_TAG.apk"
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
