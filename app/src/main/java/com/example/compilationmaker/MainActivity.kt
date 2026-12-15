@@ -1049,6 +1049,7 @@ class MainActivity : AppCompatActivity() {
             if (token != timingRefreshToken || source != selectedVideoUri || isBatch != (selectedBatchUris.size > 1)) {
                 return@launch
             }
+            val history = historySnapshot.entries
             val eligible = history.asSequence().filter {
                 it.hasComparableTiming() && !it.batch && it.concurrentJobsAtStart == 1 &&
                     it.refinementLaneLimit != null && it.inputDurationMs != null &&
