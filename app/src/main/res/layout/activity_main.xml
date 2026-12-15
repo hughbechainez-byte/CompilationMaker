@@ -16,7 +16,7 @@
             <Button android:id="@+id/versionManagerButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Version manager" android:textAllCaps="false"/>
 
             <TextView android:id="@+id/scanIntervalLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Scan" android:textStyle="bold" android:layout_marginTop="16dp" android:labelFor="@+id/scanSpeedPicker"/>
-            <Spinner android:id="@+id/scanSpeedPicker" android:layout_width="match_parent" android:layout_height="48dp"/>
+            <Spinner android:id="@+id/scanSpeedPicker" android:saveEnabled="false" android:layout_width="match_parent" android:layout_height="48dp"/>
             <TextView android:id="@+id/personalTimingHint" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="12sp" />
             <TextView android:id="@+id/labReferenceHint" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="12sp" />
 
@@ -24,9 +24,9 @@
             <androidx.appcompat.widget.SwitchCompat android:id="@+id/indexedRefinementSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Accelerated refinement (experimental)" android:minHeight="48dp"/>
             <TextView android:id="@+id/transitionStyleLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Compile" android:contentDescription="Compile settings" android:textStyle="bold" android:layout_marginTop="16dp" android:labelFor="@+id/transitionStylePicker"/>
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Choose how clips join" android:textSize="12sp"/>
-            <Spinner android:id="@+id/transitionStylePicker" android:layout_width="match_parent" android:layout_height="48dp"/>
-            <Spinner android:id="@+id/qualityPicker" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone"/>
-            <Spinner android:id="@+id/formatPicker" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone"/>
+            <Spinner android:id="@+id/transitionStylePicker" android:saveEnabled="false" android:layout_width="match_parent" android:layout_height="48dp"/>
+            <Spinner android:id="@+id/qualityPicker" android:saveEnabled="false" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone"/>
+            <Spinner android:id="@+id/formatPicker" android:saveEnabled="false" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone"/>
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Export" android:textStyle="bold" android:layout_marginTop="16dp" />
             <TextView android:id="@+id/exportModeSummary" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Standard export selected" android:textSize="12sp" />
             <androidx.appcompat.widget.SwitchCompat android:id="@+id/hybridExportSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Hybrid trim (experimental)" android:minHeight="48dp"/>

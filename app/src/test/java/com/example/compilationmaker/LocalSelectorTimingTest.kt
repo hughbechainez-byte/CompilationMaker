@@ -20,11 +20,21 @@ class LocalSelectorTimingTest {
         assertEquals("Hyper · Not used yet", localTimingLabel("HYPER", "Hyper", emptySet(), times))
     }
 
-    @Test fun excludesPriorVersionsAndMissingWorkloadMetadata() {
+    @Test fun retainsPriorAppVersionsButExcludesOtherEpochsAndMissingMetadata() {
         val row = entry("FAST", 50)
-        assertTrue(row.hasComparableTiming(91))
-        assertFalse(row.hasComparableTiming(92))
-        assertFalse(row.copy(workload = workload.copy(frameRateBucket = null)).hasComparableTiming(91))
-        assertFalse(row.copy(workload = workload.copy(clipCountBucket = null)).hasComparableTiming(91))
+        assertTrue(row.hasComparableTiming())
+        assertTrue(row.copy(versionCode = 92).hasComparableTiming())
+        assertFalse(row.copy(timingEpoch = CURRENT_TIMING_EPOCH + 1).hasComparableTiming())
+        assertFalse(row.copy(workload = workload.copy(frameRateBucket = null)).hasComparableTiming())
+        assertFalse(row.copy(workload = workload.copy(clipCountBucket = null)).hasComparableTiming())
+    }
+
+    @Test fun durationToleranceAndDisplayUnitsArePractical() {
+        assertTrue(comparableDuration(3_600_000, 3_960_000))
+        assertFalse(comparableDuration(3_600_000, 3_960_001))
+        assertFalse(comparableDuration(null, 50))
+        assertEquals("1h 0m 0s", friendlyTiming(3_600_000))
+        assertEquals("2m 3s", friendlyTiming(123_456))
+        assertEquals("1.5s", friendlyTiming(1_560))
     }
 }

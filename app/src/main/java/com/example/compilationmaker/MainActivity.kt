@@ -152,6 +152,7 @@ class MainActivity : AppCompatActivity() {
             persistDraftState(CompilationPipelineState.VIDEO_SELECTED, "Ready")
             clearStatusFeed("Ready")
             setUiBusy(false)
+            refreshPersonalTimings()
             if (edit) editScanArea()
         }
 
@@ -171,6 +172,7 @@ class MainActivity : AppCompatActivity() {
         val source = selectedVideoUri ?: return launchVideoPicker(forArea = true)
         showScanAreaEditor(source, scanArea) { chosen ->
             scanArea = chosen
+            refreshPersonalTimings()
             areaStore.save(chosen)
             Toast.makeText(this, "Scan area saved for all videos", Toast.LENGTH_SHORT).show()
         }
@@ -438,11 +440,11 @@ class MainActivity : AppCompatActivity() {
         binding.benchmarkButton.setOnClickListener { showBenchmarks() }
         binding.versionManagerButton.setOnClickListener { openVersionManager() }
         binding.hybridExportSwitch.isChecked = profilePrefs.getBoolean("hybridExport",false)
-        binding.hybridExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("hybridExport",v).apply(); if(v) binding.fastExportSwitch.isChecked=false; updateExportModeSummary() }
+        binding.hybridExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("hybridExport",v).apply(); if(v) binding.fastExportSwitch.isChecked=false; updateExportModeSummary(); refreshPersonalTimings() }
         binding.indexedRefinementSwitch.isChecked = profilePrefs.getBoolean("indexed",false)
-        binding.indexedRefinementSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("indexed",v).apply() }
+        binding.indexedRefinementSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("indexed",v).apply(); refreshPersonalTimings() }
         binding.fastExportSwitch.isChecked = profilePrefs.getBoolean("fastExport",false)
-        binding.fastExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("fastExport",v).apply(); if(v) binding.hybridExportSwitch.isChecked=false; updateExportModeSummary() }
+        binding.fastExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("fastExport",v).apply(); if(v) binding.hybridExportSwitch.isChecked=false; updateExportModeSummary(); refreshPersonalTimings() }
         updateExportModeSummary()
         binding.batchResultsButton.setOnClickListener { showBatchHistory() }
         setUpCompletionControls()
@@ -985,30 +987,96 @@ class MainActivity : AppCompatActivity() {
             else -> "Selected: Standard export. Turn on an option below to change it."
         }
     }
+    private data class SelectedTimingMedia(
+        val durationMs: Long,
+        val resolution: Int,
+        val frameRate: Int,
+        val videoCodec: String,
+        val audioCodec: String,
+    )
+
+    private fun readSelectedTimingMedia(uri: Uri): SelectedTimingMedia? = runCatching {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(applicationContext, uri, null)
+            val formats = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+            fun isType(format: MediaFormat, type: String) =
+                format.getString(MediaFormat.KEY_MIME)?.startsWith(type) == true
+            val video = formats.singleOrNull { isType(it, "video/") } ?: return null
+            val audio = formats.filter { isType(it, "audio/") }
+            if (audio.size > 1) return null
+            val duration = video.getLong(MediaFormat.KEY_DURATION) / 1_000
+            if (duration <= 0) return null
+            val width = video.getInteger(MediaFormat.KEY_WIDTH).toLong()
+            val height = video.getInteger(MediaFormat.KEY_HEIGHT).toLong()
+            val fps = runCatching { video.getFloat(MediaFormat.KEY_FRAME_RATE).toDouble() }.getOrElse {
+                video.getInteger(MediaFormat.KEY_FRAME_RATE).toDouble()
+            }
+            SelectedTimingMedia(duration,
+                PerformanceHistoryBuckets.resolution(width, height) ?: return null,
+                PerformanceHistoryBuckets.frameRate(fps) ?: return null,
+                LocalPerformanceHistory.videoCodec(video.getString(MediaFormat.KEY_MIME)) ?: return null,
+                LocalPerformanceHistory.audioCodec(audio.singleOrNull()?.getString(MediaFormat.KEY_MIME) ?: "none") ?: return null)
+        } finally { extractor.release() }
+    }.getOrNull()
+
+    private var timingRefreshToken = 0
+
     private fun refreshPersonalTimings(showReport: Boolean = false) {
-        if (!::scanSpeedSpinner.isInitialized) return
+        if (!::scanSpeedSpinner.isInitialized || !::qualitySpinner.isInitialized || scanSpeedSpinner.adapter == null) return
+        val token = ++timingRefreshToken
+        val source = selectedVideoUri
+        val isBatch = selectedBatchUris.size > 1
+        val current = currentJobSettings()
+        val flags = Triple(profilePrefs.getBoolean("indexed", false), binding.fastExportSwitch.isChecked,
+            binding.hybridExportSwitch.isChecked)
+        val roi = PerformanceHistoryBuckets.roiKey(scanArea)
         lifecycleScope.launch {
-            val history = withContext(Dispatchers.IO) { LocalPerformanceHistory(applicationContext).snapshot() }
-            applyScanHistory(history)
-            if (showReport) showPersonalTimings(history)
+            val (history, media) = withContext(Dispatchers.IO) {
+                LocalPerformanceHistory(applicationContext).snapshot() to
+                    source?.takeUnless { isBatch }?.let(::readSelectedTimingMedia)
+            }
+            if (token != timingRefreshToken || source != selectedVideoUri || isBatch != (selectedBatchUris.size > 1)) {
+                return@launch
+            }
+            val context = history.asSequence().filter {
+                it.hasComparableTiming() && !it.batch && it.concurrentJobsAtStart == 1 &&
+                    it.refinementLaneLimit != null && it.inputDurationMs != null &&
+                    it.outputDurationMs != null && it.workload.roiKey != null
+            }.filter { entry ->
+                if (isBatch) return@filter false
+                if (source == null) return@filter true
+                val input = media ?: return@filter false
+                val w = entry.workload
+                comparableDuration(input.durationMs, w.inputDurationMs) &&
+                    w.resolutionBucket == input.resolution && w.frameRateBucket == input.frameRate &&
+                    w.videoCodec == input.videoCodec && w.audioCodec == input.audioCodec &&
+                    w.quality == ExportQuality.entries.getOrNull(current.qualityOrdinal)?.name &&
+                    w.format == ExportFormat.entries.getOrNull(current.formatOrdinal)?.name &&
+                    w.transitionStyle == TransitionStyle.entries.getOrNull(current.transitionStyleOrdinal)?.name &&
+                    Triple(w.indexed, w.fast, w.hybrid) == flags && w.roiKey == roi
+            }.maxByOrNull { it.completedAtMs }
+            applyScanHistory(history, context, source != null)
+            if (showReport) showPersonalTimings(history, context, source != null)
         }
     }
 
-    private fun latestTimingContext(history: List<PerformanceHistoryEntry>) =
-        history.filter { it.hasComparableTiming(BuildConfig.VERSION_CODE) }
-            .maxByOrNull { it.completedAtMs }
-
-    private fun applyScanHistory(history: List<PerformanceHistoryEntry>) {
+    private fun applyScanHistory(
+        history: List<PerformanceHistoryEntry>,
+        context: PerformanceHistoryEntry? = null,
+        selectedInput: Boolean = false,
+    ) {
         val selectedId = profilePrefs.getString("profile", "FAST_REUSE")
-        val context = latestTimingContext(history)
-        val matched = history.filter { it.hasComparableTiming(BuildConfig.VERSION_CODE) && it.workload == context?.workload }
+        val matched = history.filter { row -> context != null && row.hasComparableTiming() &&
+            comparableTimingWorkloads(row.workload, context.workload) && comparableTimingRuns(row, context) }
         val times = localTimingOrder(matched, { it.totalMs }, { it.profileId })
         val used = history.map { it.profileId }.toSet()
+        val sampleCounts = matched.groupingBy { it.profileId }.eachCount()
         checkpointProfiles = orderSelectorOptions(compilationScanProfiles().toList(), times) { it.scannerProfileId }
         val listener = scanSpeedSpinner.onItemSelectedListener
         scanSpeedSpinner.onItemSelectedListener = null
         scanSpeedSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item,
-            checkpointProfiles.map { localTimingLabel(it.scannerProfileId, it.label, used, times) })
+            checkpointProfiles.map { localTimingLabel(it.scannerProfileId, it.label, used, times, sampleCounts) })
         val position = selectorPosition(checkpointProfiles, selectedId, "FAST_REUSE") { it.scannerProfileId }
         scanSpeedSpinner.setSelection(position, false)
         scanSpeedSpinner.onItemSelectedListener = listener
@@ -1016,6 +1084,7 @@ class MainActivity : AppCompatActivity() {
             if (checkpointProfiles[position].scannerProfileId in setOf("FAST_TURBO_45", "HYPER_15", "HYPER_10"))
                 View.VISIBLE else View.GONE
         binding.personalTimingHint.text = if (context == null) "Personal order: No comparable runs"
+            else if (selectedInput) "Personal order: similar selected video; scan + export"
             else "Personal order: last comparable job (${inputDurationLabel(context.workload.inputDurationBucket)} input; scan + export)"
         binding.labReferenceHint.text = formatLabReference(null) { it }
     }
@@ -1029,15 +1098,15 @@ class MainActivity : AppCompatActivity() {
         else -> "unknown duration"
     }
 
-    private fun showPersonalTimings(history: List<PerformanceHistoryEntry>) {
-        val context = latestTimingContext(history)
+    private fun showPersonalTimings(history: List<PerformanceHistoryEntry>, context: PerformanceHistoryEntry?, selectedInput: Boolean) {
         val message = if (context == null) {
-            "No comparable runs in this app version. Only completed compilations on this device count."
+            "No comparable runs with this timing format. Only completed compilations on this device count."
         } else {
             val rows = history.filter {
-                it.hasComparableTiming(BuildConfig.VERSION_CODE) &&
+                it.hasComparableTiming() &&
                     it.profileId == context.profileId &&
-                    it.workload.copy(fast = context.workload.fast, hybrid = context.workload.hybrid) == context.workload
+                    comparableTimingWorkloads(it.workload.copy(fast = context.workload.fast, hybrid = context.workload.hybrid), context.workload) &&
+                    comparableTimingRuns(it, context)
             }
             fun mode(e: PerformanceHistoryEntry) = when {
                 e.workload.hybrid -> "Hybrid"
@@ -1049,10 +1118,11 @@ class MainActivity : AppCompatActivity() {
             fun section(title: String, metric: (PerformanceHistoryEntry) -> Long): String {
                 val times = localTimingOrder(rows, metric, ::mode)
                 return title + "\n" + orderSelectorOptions(options, times) { it }
-                    .joinToString("\n") { localTimingLabel(it, it, used, times) }
+                    .joinToString("\n") { localTimingLabel(it, it, used, times, rows.groupingBy(::mode).eachCount()) }
             }
-            "Last comparable job: ${inputDurationLabel(context.workload.inputDurationBucket)} input, " +
-                "${context.profileId}, v${BuildConfig.VERSION_NAME}. Export modes requested; an export may fall back.\n\n" +
+            (if (selectedInput) "Similar selected video: " else "Last comparable job: ") +
+                "${inputDurationLabel(context.workload.inputDurationBucket)} input, " +
+                "${context.profileId}. Export modes requested; an export may fall back.\n\n" +
                 section("Compile (scan + export)", { it.totalMs }) + "\n\n" +
                 section("Export only", { it.exportMs })
         }
