@@ -167,11 +167,48 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
                 .put("workManagerStopReason", stopReasonCode ?: JSONObject.NULL)
         }
     }
+    private fun saveLocalHistory() {
+        // Confirmed, verified output only: preview/provisional, cancellation, and failure don't rank.
+        if (!success || data.optString("outcome") != "SUCCEEDED" || data.optString("terminalStage") != "completed") return
+        val scan = data.optLong("scanAndRefineMs")
+        val export = data.optLong("exportMs")
+        if (scan <= 0 || export <= 0) return
+        val source = data.optJSONObject("source")
+        val tracks = source?.optJSONArray("tracks")
+        val knownTracks = (0 until (tracks?.length() ?: 0)).mapNotNull { tracks?.optJSONObject(it) }
+        val video = knownTracks.firstOrNull { it.optString("mime").startsWith("video/") }
+        val audio = knownTracks.firstOrNull { it.optString("mime").startsWith("audio/") }
+        val duration = source?.optLong("durationMs")?.takeIf { it > 0 }
+            ?: data.optLong("videoDurationMs").takeIf { it > 0 }
+        val fps = video?.optDouble("frame-rate")?.takeIf { it.isFinite() && it > 0 }
+            ?: source?.optDouble("frameRate")?.takeIf { it.isFinite() && it > 0 }
+            ?: if (duration != null) source?.optDouble("videoFrameCount")?.takeIf { it > 0 }?.times(1000)?.div(duration) else null
+        val workload = PerformanceWorkload(
+            PerformanceHistoryBuckets.inputDuration(duration),
+            PerformanceHistoryBuckets.resolution(
+                video?.optLong("width")?.takeIf { it > 0 } ?: source?.optLong("width"),
+                video?.optLong("height")?.takeIf { it > 0 } ?: source?.optLong("height")
+            ), PerformanceHistoryBuckets.frameRate(fps),
+            LocalPerformanceHistory.videoCodec(video?.optString("mime")),
+            LocalPerformanceHistory.audioCodec(audio?.optString("mime") ?: if (video != null) "none" else null),
+            data.optString("quality").takeIf { it.isNotEmpty() }, data.optString("format").takeIf { it.isNotEmpty() },
+            data.optString("transitionStyle").takeIf { it.isNotEmpty() },
+            data.optBoolean("indexedRefinement"), data.optBoolean("fastExportRequested"), data.optBoolean("hybridExportRequested"),
+            PerformanceHistoryBuckets.clipDuration(data.optLong("plannedOutputDurationMs").takeIf { it > 0 }),
+            PerformanceHistoryBuckets.clipCount(data.optLong("clipCount").takeIf { it > 0 }),
+        )
+        LocalPerformanceHistory(context).record(
+            PerformanceHistoryEntry(id, data.optString("profile"), workload, scan, export, scan + export,
+                data.optJSONObject("finalExport")?.optString("actualVideoMethod"), BuildConfig.VERSION_CODE, System.currentTimeMillis())
+        )
+    }
+
     fun save(){
         if(saved)return
         saved=true
         val elapsed=SystemClock.elapsedRealtime()-start
         try {
+            safely { saveLocalHistory() }
             safely {
                 snapshot("end")
                 data.put("totalMs",elapsed).put("success",success).put("finishedAt",System.currentTimeMillis())
