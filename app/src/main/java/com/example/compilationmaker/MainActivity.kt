@@ -326,10 +326,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressPercentText: TextView
     private lateinit var transitionStyleSpinner: Spinner
 
-    private val qualityOptions = arrayOf(ExportQuality.Low, ExportQuality.Medium, ExportQuality.High)
-    private val formatOptions = arrayOf(ExportFormat.Mp4, ExportFormat.Webm, ExportFormat.Mov)
-    private val transitionStyleOptions = arrayOf(TransitionStyle.Instant, TransitionStyle.Gradual)
-    private val checkpointProfiles = compilationScanProfiles()
+    private val qualityOptions = orderSelectorOptions(ExportQuality.entries, emptyMap()) { it.ordinal }
+    private val formatOptions = orderSelectorOptions(ExportFormat.entries, emptyMap()) { it.ordinal }
+    private val transitionStyleOptions = orderSelectorOptions(TransitionStyle.entries, emptyMap()) { it.ordinal }
+    private val checkpointProfiles = orderSelectorOptions(compilationScanProfiles(), emptyMap()) { it.scannerProfileId }
     private val compilationWorkName = CompilationJobContract.UNIQUE_WORK_NAME
     private val progressNotificationChannelId = COMPILATION_NOTIFICATION_CHANNEL_ID
     private val progressNotificationId = ACTIVITY_PROGRESS_NOTIFICATION_ID
@@ -518,9 +518,9 @@ class MainActivity : AppCompatActivity() {
         binding.processButton.setOnClickListener {
             if (isBusy || compilationStartInFlight || hasActiveCompilation()) return@setOnClickListener
             if (selectedBatchUris.size > 1) {
-                val quality = qualityOptions[qualitySpinner.selectedItemPosition]
-                val format = formatOptions[formatSpinner.selectedItemPosition]
-                val transitionStyle = transitionStyleOptions[transitionStyleSpinner.selectedItemPosition.coerceIn(0, transitionStyleOptions.lastIndex)]
+                val quality = qualityOptions.getOrElse(qualitySpinner.selectedItemPosition) { ExportQuality.Low }
+                val format = formatOptions.getOrElse(formatSpinner.selectedItemPosition) { ExportFormat.Mp4 }
+                val transitionStyle = transitionStyleOptions.getOrElse(transitionStyleSpinner.selectedItemPosition) { TransitionStyle.Gradual }
                 compilationStartInFlight = true
                 setUiBusy(true)
                 startBatchCompilation(selectedBatchUris, quality, format, transitionStyle)
@@ -532,9 +532,9 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            val quality = qualityOptions[qualitySpinner.selectedItemPosition]
-            val format = formatOptions[formatSpinner.selectedItemPosition]
-            val transitionStyle = transitionStyleOptions[transitionStyleSpinner.selectedItemPosition.coerceIn(0, transitionStyleOptions.lastIndex)]
+            val quality = qualityOptions.getOrElse(qualitySpinner.selectedItemPosition) { ExportQuality.Low }
+            val format = formatOptions.getOrElse(formatSpinner.selectedItemPosition) { ExportFormat.Mp4 }
+            val transitionStyle = transitionStyleOptions.getOrElse(transitionStyleSpinner.selectedItemPosition) { TransitionStyle.Gradual }
             compilationStartInFlight = true
             setUiBusy(true)
             startCompilationJob(source, quality, format, transitionStyle)
@@ -545,18 +545,20 @@ class MainActivity : AppCompatActivity() {
             qualityOptions.map { it.label },
         )
 
+        qualitySpinner.setSelection(selectorPosition(qualityOptions, null, ExportQuality.Low.ordinal) { it.ordinal }, false)
         formatSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
             formatOptions.map { it.label },
         )
+        formatSpinner.setSelection(selectorPosition(formatOptions, null, ExportFormat.Mp4.ordinal) { it.ordinal }, false)
         scanSpeedSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
             checkpointProfiles.map { it.label },
         )
         val savedProfile = profilePrefs.getString("profile","FAST_REUSE")
-        val profileIndex = checkpointProfiles.indexOfFirst { it.scannerProfileId == savedProfile }.coerceAtLeast(0)
+        val profileIndex = selectorPosition(checkpointProfiles, savedProfile, "FAST_REUSE") { it.scannerProfileId }
         scanSpeedSpinner.setSelection(profileIndex, false)
         binding.turboRiskHint.visibility = if (checkpointProfiles[profileIndex].scannerProfileId in setOf("FAST_TURBO_45","HYPER_15","HYPER_10")) View.VISIBLE else View.GONE
         scanSpeedSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -571,7 +573,7 @@ class MainActivity : AppCompatActivity() {
             android.R.layout.simple_spinner_item,
             transitionStyleOptions.map { it.label },
         )
-        transitionStyleSpinner.setSelection(1, false)
+        transitionStyleSpinner.setSelection(selectorPosition(transitionStyleOptions, null, TransitionStyle.Gradual.ordinal) { it.ordinal }, false)
         binding.progressBar.max = 100
         progressPercentText.text = "0%"
         clearStatusFeed("Ready")
@@ -982,8 +984,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectedCheckpointProfile(): ScanProfile {
-        val index = scanSpeedSpinner.selectedItemPosition.coerceIn(0, checkpointProfiles.lastIndex)
-        return checkpointProfiles[index]
+        val fallback = selectorPosition(checkpointProfiles, null, "FAST_REUSE") { it.scannerProfileId }
+        return checkpointProfiles.getOrElse(scanSpeedSpinner.selectedItemPosition) { checkpointProfiles[fallback] }
     }
 
     private fun observeCompilationWork(workId: UUID) {
@@ -1329,9 +1331,9 @@ class MainActivity : AppCompatActivity() {
             scanModeOrdinal = profile.mode.ordinal,
             checkpointIntervalMs = profile.frameStepMs,
             experimentalDownscale = 0,
-            qualityOrdinal = qualitySpinner.selectedItemPosition.coerceIn(0, qualityOptions.lastIndex),
-            formatOrdinal = formatSpinner.selectedItemPosition.coerceIn(0, formatOptions.lastIndex),
-            transitionStyleOrdinal = transitionStyleSpinner.selectedItemPosition.coerceIn(0, transitionStyleOptions.lastIndex),
+            qualityOrdinal = qualityOptions.getOrElse(qualitySpinner.selectedItemPosition) { ExportQuality.Low }.ordinal,
+            formatOrdinal = formatOptions.getOrElse(formatSpinner.selectedItemPosition) { ExportFormat.Mp4 }.ordinal,
+            transitionStyleOrdinal = transitionStyleOptions.getOrElse(transitionStyleSpinner.selectedItemPosition) { TransitionStyle.Gradual }.ordinal,
             videoRotation = 0
         )
     }
@@ -1426,9 +1428,9 @@ class MainActivity : AppCompatActivity() {
             selectedVideoUri = runCatching { Uri.parse(record.sourceUri) }.getOrNull()
             binding.selectedVideo.text = record.sourceUri
         }
-        qualitySpinner.setSelection(settings.qualityOrdinal.coerceIn(0, qualityOptions.lastIndex), false)
-        formatSpinner.setSelection(settings.formatOrdinal.coerceIn(0, formatOptions.lastIndex), false)
-        transitionStyleSpinner.setSelection(settings.transitionStyleOrdinal.coerceIn(0, transitionStyleOptions.lastIndex), false)
+        qualitySpinner.setSelection(selectorPosition(qualityOptions, settings.qualityOrdinal, ExportQuality.Low.ordinal) { it.ordinal }, false)
+        formatSpinner.setSelection(selectorPosition(formatOptions, settings.formatOrdinal, ExportFormat.Mp4.ordinal) { it.ordinal }, false)
+        transitionStyleSpinner.setSelection(selectorPosition(transitionStyleOptions, settings.transitionStyleOrdinal, TransitionStyle.Gradual.ordinal) { it.ordinal }, false)
         if (selectedBatchUris.size > 1) {
             selectedVideoUri = selectedBatchUris.first()
             binding.selectedVideo.text = "${selectedBatchUris.size} videos selected"
