@@ -179,9 +179,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                                 base + exporterPercent * span / 100
                             )
                         }
-                        check(tempFiles[index].isFile && tempFiles[index].length() > 0L) {
-                            "Hybrid clip ${index + 1} was not written"
-                        }
+                        verifyIntermediateCompilation(tempFiles[index])
                         clipDetails += trimDetails
                         exportTelemetry(
                             org.json.JSONObject()
