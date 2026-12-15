@@ -148,6 +148,94 @@ class BatchScanRegressionTest {
         }
     }
 
+    @Test fun realSingleCompilationRecordsPersonalTimingAndRestoresProfile() {
+        val history = LocalPerformanceHistory(ctx)
+        val before = history.snapshot().map { it.executionId }.toSet()
+        val profilePrefs = ctx.getSharedPreferences("scan_options", android.content.Context.MODE_PRIVATE)
+        val previousProfile = profilePrefs.getString("profile", null)
+        val previousFlags = listOf("indexed", "fastExport", "hybridExport")
+            .associateWith { key -> profilePrefs.all[key] }
+        val areas = SavedScanArea(ctx.getSharedPreferences("roi_prefs", android.content.Context.MODE_PRIVATE))
+        val oldArea = areas.load(null)
+        val selectedUri = video("Batch_Match.mp4")
+        fun await(limitMs: Long, message: () -> String, condition: () -> Boolean) {
+            val stop = SystemClock.elapsedRealtime() + limitMs
+            while (SystemClock.elapsedRealtime() < stop) {
+                if (condition()) return
+                SystemClock.sleep(150L)
+            }
+            error(message())
+        }
+        try {
+            check(profilePrefs.edit().putString("profile", "FAST")
+                .putBoolean("indexed", false).putBoolean("fastExport", false).putBoolean("hybridExport", false).commit())
+            areas.save(defaultScanArea)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val picker = Intent().apply {
+                    data = selectedUri
+                    clipData = ClipData.newRawUri("Video", selectedUri)
+                }
+                Intents.intending(hasAction(Intent.ACTION_OPEN_DOCUMENT))
+                    .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, picker))
+                onView(withId(R.id.selectButton)).perform(click())
+                await(20_000L, { "Single picker never enabled Build compilation" }) {
+                    var ready = false
+                    scenario.onActivity { activity ->
+                        ready = activity.findViewById<TextView>(R.id.selectedVideo).text.contains("Batch_Match") &&
+                            activity.findViewById<View>(R.id.processButton).isEnabled
+                    }
+                    ready
+                }
+                scenario.onActivity { activity ->
+                    check(activity.findViewById<View>(R.id.processButton).performClick())
+                }
+                var entry: PerformanceHistoryEntry? = null
+                await(240_000L, {
+                    val wm = androidx.work.WorkManager.getInstance(ctx)
+                    val states = runCatching {
+                        wm.getWorkInfosForUniqueWork(CompilationJobContract.UNIQUE_WORK_NAME)
+                            .get(3, java.util.concurrent.TimeUnit.SECONDS).map { "${it.state}:${it.outputData}" }
+                    }.getOrElse { listOf(it.toString()) }
+                    "No newly recorded verified single compile; work=$states"
+                }) {
+                    entry = history.snapshot().firstOrNull { it.executionId !in before &&
+                        !it.batch && it.profileId == "FAST" && it.versionCode == BuildConfig.VERSION_CODE }
+                    entry != null
+                }
+                val recorded = checkNotNull(entry)
+                assertTrue(recorded.scanMs > 0 && recorded.exportMs > 0)
+                assertEquals(recorded.scanMs + recorded.exportMs, recorded.totalMs)
+                assertEquals(CURRENT_TIMING_EPOCH, recorded.timingEpoch)
+                assertTrue((recorded.inputDurationMs ?: 0) > 0 && (recorded.outputDurationMs ?: 0) > 0)
+                val comparable = isEligibleLocalTiming(recorded, false)
+                Log.i("CM085PersonalQA", "verified single job=${recorded.executionId} comparable=$comparable " +
+                    "scan=${recorded.scanMs} export=${recorded.exportMs} total=${recorded.totalMs} epoch=${recorded.timingEpoch}")
+                scenario.recreate()
+                var selected = ""
+                var hint = ""
+                await(20_000L, { "Restored profile/rank mismatch: selected=$selected hint=$hint comparable=$comparable" }) {
+                    scenario.onActivity { activity ->
+                        val spinner = activity.findViewById<android.widget.Spinner>(R.id.scanSpeedPicker)
+                        selected = spinner.selectedItem?.toString().orEmpty()
+                        hint = activity.findViewById<TextView>(R.id.personalTimingHint).text.toString()
+                    }
+                    val sameProfile = profilePrefs.getString("profile", null) == "FAST" &&
+                        selected.startsWith("Fast 30s") && !selected.contains("ROI reuse")
+                    sameProfile && (!comparable || selected.contains("median"))
+                }
+                if (!comparable) {
+                    Log.i("CM085PersonalQA", "Timing recorded but not eligible for rank; profile restoration passed. hint=$hint")
+                }
+            }
+        } finally {
+            val restore = profilePrefs.edit()
+            if (previousProfile == null) restore.remove("profile") else restore.putString("profile", previousProfile)
+            previousFlags.forEach { (k, v) -> if (v is Boolean) restore.putBoolean(k, v) else restore.remove(k) }
+            restore.commit()
+            areas.save(oldArea)
+        }
+    }
+
     @Test fun compareScanTimeAndExactCuts() = runBlocking {
         val source = video("Batch_Match.mp4")
         val bridge = CanonicalScannerBridge(ctx)

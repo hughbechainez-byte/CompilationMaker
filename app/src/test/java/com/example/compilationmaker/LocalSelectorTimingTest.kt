@@ -37,4 +37,17 @@ class LocalSelectorTimingTest {
         assertEquals("2m 3s", friendlyTiming(123_456))
         assertEquals("1.5s", friendlyTiming(1_560))
     }
+
+    @Test fun automaticLaneHistoryCanRankButSingleAndBatchStaySeparate() {
+        val normal = entry("FAST", 50).copy(
+            workload = workload.copy(inputDurationMs = 3_600_000, roiKey = "default"),
+            outputDurationMs = 85_000, batch = false, refinementLaneLimit = null, concurrentJobsAtStart = 1
+        )
+        val batch = normal.copy(batch = true)
+        assertTrue(isEligibleLocalTiming(normal, false))
+        assertTrue(isEligibleLocalTiming(batch, true))
+        assertFalse(isEligibleLocalTiming(batch, false))
+        assertFalse(comparableTimingRuns(normal, batch))
+        assertFalse(isEligibleLocalTiming(batch.copy(concurrentJobsAtStart = 2), true))
+    }
 }
