@@ -32,6 +32,14 @@ class IntermediateCompilationVerificationTest {
                 assertEquals(clip, verified.file)
                 assertEquals(bytes, verified.sizeBytes)
                 assertEquals(65_000L, verified.durationMs)
+                val corrupt = File(folder, "corrupt.mp4")
+                try {
+                    corrupt.writeBytes(byteArrayOf(0x01, 0x02, 0x03, 0x04))
+                    assertTrue("A nonempty corrupt clip must not pass private verification",
+                        runCatching { engine.verifyIntermediateCompilation(corrupt) }.isFailure)
+                } finally {
+                    corrupt.delete()
+                }
                 val failure = runCatching { engine.verifyCompilationOutput(clip) }.exceptionOrNull()
                 assertTrue("Private clip unexpectedly accepted as shareable final output: $failure",
                     failure is IllegalArgumentException && failure.message.orEmpty().contains("configured root"))
