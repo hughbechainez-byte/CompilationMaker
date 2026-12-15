@@ -69,6 +69,10 @@ for attempt in 1 2; do
         "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report" &&
         grep -Eq 'OK \(4 tests\)' "$report"; then
         device logcat -d -s BatchScanQA:I
+        # Verify the staged private clip without loosening the release FileProvider contract.
+        device shell am instrument -w -r -e class com.example.compilationmaker.IntermediateCompilationVerificationTest \
+            "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report"
+        grep -Eq 'OK \(1 test\)' "$report"
         exit 0
     fi
     device logcat -d -s BatchScanQA:I

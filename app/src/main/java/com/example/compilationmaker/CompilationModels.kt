@@ -52,6 +52,12 @@ data class VerifiedCompilationOutput(
     val durationMs: Long
 )
 
+internal data class VerifiedCompilationStructure(
+    val file: File,
+    val sizeBytes: Long,
+    val durationMs: Long
+)
+
 /**
  * Thin production engine used by CompilationWorker.
  * Scan path is CanonicalScannerBridge; this class only performs Media3 exact-boundary
@@ -367,6 +373,35 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
     }
 
     suspend fun verifyCompilationOutput(output: File): VerifiedCompilationOutput = withContext(Dispatchers.IO) {
+        val structure = verifyCompilationStructure(output)
+
+        val readableUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.updateprovider",
+            output
+        )
+        context.contentResolver.openInputStream(readableUri).use { input ->
+            if (input == null || input.read() < 0) {
+                throw IllegalStateException("Exported compilation URI cannot be opened")
+            }
+        }
+
+        VerifiedCompilationOutput(
+            file = structure.file,
+            uri = readableUri.toString(),
+            sizeBytes = structure.sizeBytes,
+            durationMs = structure.durationMs
+        )
+    }
+
+    /**
+     * Validates a private intermediate clip without requiring the final FileProvider URI.
+     * Keep this seam off the final acceptance path until the AAC alignment gate is landed.
+     */
+    internal suspend fun verifyIntermediateCompilation(output: File): VerifiedCompilationStructure =
+        verifyCompilationStructure(output)
+
+    private suspend fun verifyCompilationStructure(output: File): VerifiedCompilationStructure = withContext(Dispatchers.IO) {
         if (!output.exists() || !output.isFile || !output.canRead() || output.length() <= 0L) {
             throw IllegalStateException("Exported compilation was not written successfully")
         }
@@ -391,20 +426,8 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
             runCatching { extractor.release() }
         }
 
-        val readableUri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.updateprovider",
-            output
-        )
-        context.contentResolver.openInputStream(readableUri).use { input ->
-            if (input == null || input.read() < 0) {
-                throw IllegalStateException("Exported compilation URI cannot be opened")
-            }
-        }
-
-        VerifiedCompilationOutput(
+        VerifiedCompilationStructure(
             file = output,
-            uri = readableUri.toString(),
             sizeBytes = output.length(),
             durationMs = durationMs
         )
