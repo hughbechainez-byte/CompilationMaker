@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.82",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.82",
+  "version": "v0.17.83",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.83",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.82/CompilationMaker-v0.17.82.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.83/CompilationMaker-v0.17.83.apk"
   },
-  "notes": "Adds bounded Turbo45 fallback diagnostics without changing the default scan settings or fallback behavior.",
+  "notes": "Turbo45 skips redundant work before the mandatory safety scan, and hybrid export validates temporary clips while avoiding a discarded export attempt. In one matched Android emulator task, median scan-plus-export time fell 34% with identical cuts. Existing AAC splice accuracy is unchanged.",
   "updates": [
+    {
+      "version": "v0.17.83",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.83",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.83/CompilationMaker-v0.17.83.apk",
+      "notes": "Turbo45 skips redundant work before the mandatory safety scan, and hybrid export validates temporary clips while avoiding a discarded export attempt. In one matched Android emulator task, median scan-plus-export time fell 34% with identical cuts. Existing AAC splice accuracy is unchanged."
+    },
     {
       "version": "v0.17.82",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.82",

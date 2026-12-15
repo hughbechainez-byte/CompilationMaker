@@ -1,7 +1,7 @@
-# Compilation Maker 0.17.82 Android QA
+# Compilation Maker 0.17.83 Android QA
 
-- Source: c4515ca414f5c415c5f3b6b30748d9011a397a82 (tag v0.17.82; version code 88).
-- Local debug build and 206 unit tests passed (138 app, 68 scanner). GitHub signed Android 15 regression passed in non-publishing run 49462423523 and publisher run 49463352559.
-- Hidden-excursion fixture SHA-256: 09ad5cee93f38dde907df2d9ecd7189b863499bc079da6c304a3244cd65b4de5. Independent disposable Android test returned the same exact (value, ms) transitions as 0.17.81: (2, 18000), (3, 75000) in FAST and Turbo45. Same exact frame request counts (66 and 144) and one full Turbo fallback; no shadow counters on FAST. No benchmark speed claim.
-- Public APK SHA-256: 0a241f73e5b11358fdfc2c28466ada1073d80aaa09d38ae669ee9357287e1a1b. Verified package com.hughbechainez.compilationmaker and unchanged signer SHA-256 4de9e2ef90cedac53118a377c1d7ccf9462f6a1ab5ad7a54f9c9b35005e5c8d8.
-- No unresolved 0.17.82 release gate failure. Physical-device testing and the full-length matched performance benchmark have not been run. Separate exporter research remains out of scope for this release.
+- Source: 13d3eac735408362840d8f43154e631ab271a056 (tag v0.17.83; version code 89). Non-publishing signed CI 49467146278 and publisher 49468757813 passed app/unit build and Android 15 regression, including valid/private and corrupt clip checks.
+- Same-device API35 debug A/B: hidden-excursion synthetic video-only fixture SHA-256 09ad5cee93f38dde907df2d9ecd7189b863499bc079da6c304a3244cd65b4de5; default Medium MP4 Instant export. One warmup discarded and five recorded trials per version. Median total 34.110 s to 22.435 s (34.2% lower); median scan 19.767 s to 7.935 s; median export 14.593 s to 14.922 s. Cuts 18.000/75.000 s in all trials. Candidate hidden Turbo 66 vs 144 exact frame requests, one mandatory fallback preserved. Ordinary Turbo control retained 30.000/75.000 s without short-circuit.
+- Four separate aligned/misaligned Android A/V controls, each in exact and hybrid modes, matched the 0.17.82 decoded frame hashes, ordered video timestamps/durations, decoded PCM and ordered AAC packet payloads. Existing legacy misaligned AAC deficit is unchanged. No AAC correctness or export-time gain claim. The private-clip check is structural, not a promise to detect all corruption.
+- Public APK SHA-256 e36dc5676f06e2fe1dfedc749e1f6ed665c4576fbdddf6ccd27928df91ef4923. Verified package com.hughbechainez.compilationmaker and unchanged signer SHA-256 4de9e2ef90cedac53118a377c1d7ccf9462f6a1ab5ad7a54f9c9b35005e5c8d8.
+- Physical-device and matched full-length performance benchmarks have not been run.
