@@ -27,6 +27,10 @@ internal class RoiRecognitionCache {
         return entries.firstOrNull { it.pixels.contentEquals(buffer) }?.evidence
     }
 
+    /** Pack a separate shape before remember() rotates the lane's pixel buffer. */
+    fun currentShape(overlays: CoarseOverlayCache): CoarseOverlayCache.Shape? =
+        if (eligible) overlays.shape(width, height, buffer) else null
+
     fun remember(evidence: DigitEvidence) {
         if (!eligible || (evidence.status != DigitRecognitionStatus.PARSED &&
                 evidence.status != DigitRecognitionStatus.NO_TEXT && evidence.status != DigitRecognitionStatus.NO_VALID_INTEGER)) return
@@ -49,11 +53,8 @@ internal class CoarseOverlayCache {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Shape, CoarseOverlayCache.Entry>?) = size > 24
     }
 
-    fun shape(bitmap: Bitmap): Shape? {
-        val count = bitmap.width.toLong() * bitmap.height
-        if (count !in 32..32768) return null
-        val colors = IntArray(count.toInt())
-        bitmap.getPixels(colors, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+    fun shape(width: Int, height: Int, colors: IntArray): Shape? {
+        if (colors.size !in 32..32768 || width.toLong() * height != colors.size.toLong()) return null
         val packed = ByteArray((colors.size + 3) / 4)
         var dark = 0
         var light = 0
@@ -69,7 +70,7 @@ internal class CoarseOverlayCache {
         }
         if (minOf(dark, light) < 12 || maxOf(dark, light) * 100 < colors.size * 70 ||
             (dark + light) * 100 < colors.size * 90) return null
-        return Shape(bitmap.width, bitmap.height, packed)
+        return Shape(width, height, packed)
     }
 
     @Synchronized fun match(shape: Shape?): DigitEvidence? {

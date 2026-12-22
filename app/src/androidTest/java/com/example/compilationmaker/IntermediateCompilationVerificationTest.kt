@@ -43,6 +43,26 @@ class IntermediateCompilationVerificationTest {
                 val failure = runCatching { engine.verifyCompilationOutput(clip) }.exceptionOrNull()
                 assertTrue("Private clip unexpectedly accepted as shareable final output: $failure",
                     failure is IllegalArgumentException && failure.message.orEmpty().contains("configured root"))
+
+                // Exercise the worker's final verification with a real, shareable H.264 output.
+                val outputs = File(ctx.filesDir, "compilations").apply { mkdirs() }
+                val finalFile = File(outputs, "verify-${UUID.randomUUID()}.mp4")
+                try {
+                    clip.copyTo(finalFile)
+                    val capture = OutputMetadataCapture(bytes)
+                    val finalOutput = engine.verifyCompilationOutput(finalFile, capture)
+                    val metadata = requireNotNull(capture.metadata)
+                    assertEquals(bytes, finalOutput.sizeBytes)
+                    assertEquals(verified.durationMs, finalOutput.durationMs)
+                    assertEquals(bytes, metadata.getLong("bytes"))
+                    assertEquals(finalOutput.durationMs, metadata.getLong("durationMs"))
+                    assertTrue(metadata.getDouble("averageContainerBitrateBps") > 0)
+                    val tracks = metadata.getJSONArray("tracks")
+                    assertTrue((0 until tracks.length()).any { tracks.getJSONObject(it).getString("mime") == "video/avc" })
+                    assertTrue(!metadata.toString().contains(finalFile.name))
+                } finally {
+                    finalFile.delete()
+                }
             }
         } finally {
             clip.delete()

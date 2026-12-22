@@ -4,6 +4,8 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.BatteryManager
@@ -19,6 +21,56 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+
+private fun JSONObject.readContainer(r: MediaMetadataRetriever, bytes: Long?) {
+    val keys = mapOf(
+        "durationMs" to MediaMetadataRetriever.METADATA_KEY_DURATION,
+        "width" to MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
+        "height" to MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,
+        "rotation" to MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION,
+        "reportedBitrateBps" to MediaMetadataRetriever.METADATA_KEY_BITRATE,
+        "frameRate" to MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE,
+        "videoFrameCount" to MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT
+    )
+    for ((name, key) in keys) {
+        r.extractMetadata(key)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { put(name, it) }
+    }
+    val duration = optDouble("durationMs", 0.0)
+    if (bytes != null && bytes > 0 && duration > 0) put("averageContainerBitrateBps", bytes * 8000.0 / duration)
+    put("mime", r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE))
+}
+
+private fun JSONObject.readTracks(extractor: MediaExtractor) {
+    val tracks = JSONArray()
+    for (i in 0 until extractor.trackCount) {
+        val format = extractor.getTrackFormat(i)
+        val track = JSONObject().put("mime", format.getString(MediaFormat.KEY_MIME))
+        for (key in listOf("width","height","frame-rate","bitrate","sample-rate","channel-count","profile","level","color-standard","color-range","color-transfer")) {
+            if (format.containsKey(key)) runCatching { track.put(key, format.getInteger(key)) }
+        }
+        tracks.put(track)
+    }
+    put("tracks", tracks)
+}
+
+/** Job-local snapshot. The verifier retains ownership of both native handles. */
+internal class OutputMetadataCapture(private val bytes: Long) {
+    var metadata: JSONObject? = null
+        private set
+    var elapsedMs = 0L
+        private set
+
+    fun collect(retriever: MediaMetadataRetriever, extractor: MediaExtractor) {
+        val start = SystemClock.elapsedRealtime()
+        metadata = runCatching {
+            JSONObject().put("bytes", bytes).apply {
+                readContainer(retriever, bytes)
+                readTracks(extractor)
+            }
+        }.getOrNull()
+        elapsedMs = SystemClock.elapsedRealtime() - start
+    }
+}
 
 /** Best-effort diagnostic telemetry; never changes scan or export decisions. */
 internal class PerformanceBenchmark(private val context: Context,private val id: String,profile: String,indexed: Boolean,fast: Boolean) {
@@ -71,30 +123,14 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
             val r=MediaMetadataRetriever()
             try {
                 r.setDataSource(context,uri)
-                val keys=mapOf("durationMs" to MediaMetadataRetriever.METADATA_KEY_DURATION,"width" to MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
-                    "height" to MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,"rotation" to MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION,
-                    "reportedBitrateBps" to MediaMetadataRetriever.METADATA_KEY_BITRATE,"frameRate" to MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE,
-                    "videoFrameCount" to MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
-                for((name,key) in keys) r.extractMetadata(key)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { result.put(name,it) }
-                val duration=result.optDouble("durationMs",0.0)
-                if(bytes!=null && bytes>0 && duration>0) result.put("averageContainerBitrateBps",bytes*8000.0/duration)
-                result.put("mime",r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE))
+                result.readContainer(r, bytes)
             } finally { r.release() }
         }
         safely {
-            val extractor=android.media.MediaExtractor()
+            val extractor=MediaExtractor()
             try {
                 extractor.setDataSource(context,uri,null)
-                val tracks=JSONArray()
-                for(i in 0 until extractor.trackCount) {
-                    val format=extractor.getTrackFormat(i)
-                    val track=JSONObject().put("mime",format.getString(android.media.MediaFormat.KEY_MIME))
-                    for(key in listOf("width","height","frame-rate","bitrate","sample-rate","channel-count","profile","level","color-standard","color-range","color-transfer")) {
-                        if(format.containsKey(key)) runCatching { track.put(key,format.getInteger(key)) }
-                    }
-                    tracks.put(track)
-                }
-                result.put("tracks",tracks)
+                result.readTracks(extractor)
             } finally { extractor.release() }
         }
         return result
@@ -153,14 +189,17 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
         snapshot("exportFinished")
     }
     fun verificationStarted(){verifyStarted=SystemClock.elapsedRealtime()}
-    fun verificationFinished(output:VerifiedCompilationOutput)=safely {
+    fun verificationFinished(output: VerifiedCompilationOutput, capture: OutputMetadataCapture) = safely {
         if (verifyStarted > 0 && output.durationMs > 0 && output.sizeBytes > 0) {
             verifiedOutputDurationForHistory = output.durationMs
         }
-        data.put("verificationMs",SystemClock.elapsedRealtime()-verifyStarted)
-        val begun=SystemClock.elapsedRealtime()
-        data.put("output",media(Uri.fromFile(output.file),output.sizeBytes))
-        data.put("outputMetadataTelemetryMs",SystemClock.elapsedRealtime()-begun)
+        // Keep verification and metadata timings disjoint even though the reads now overlap the verification stage.
+        val begun = SystemClock.elapsedRealtime()
+        data.put("verificationMs", (begun - verifyStarted - capture.elapsedMs).coerceAtLeast(0L))
+        val metadata = capture.metadata?.takeIf { it.optLong("bytes") == output.sizeBytes }
+        data.put("output", metadata ?: media(Uri.fromFile(output.file), output.sizeBytes))
+        data.put("outputMetadataReused", metadata != null)
+        data.put("outputMetadataTelemetryMs", capture.elapsedMs + (SystemClock.elapsedRealtime() - begun))
         snapshot("verified")
     }
     fun savingStarted(){saveStarted=SystemClock.elapsedRealtime()}

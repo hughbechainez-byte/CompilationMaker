@@ -391,9 +391,10 @@ class CompilationWorker(
 
             setProgressCompat(progress, "verify", "Verifying compilation output", 96, fallbackUsed)
             setForegroundCompat(progress, "verify", "Verifying compilation output", 96, fallbackUsed)
+            val metadata = OutputMetadataCapture(renderedOutput.sizeBytes)
             benchmark.verificationStarted()
-            val verifiedOutput = engine.verifyCompilationOutput(renderedOutput.file)
-            benchmark.verificationFinished(verifiedOutput)
+            val verifiedOutput = engine.verifyCompilationOutput(renderedOutput.file, metadata)
+            benchmark.verificationFinished(verifiedOutput, metadata)
             AppLog.i(applicationContext,"CompilationWorker",
                 "[verify] output=${verifiedOutput.uri} bytes=${verifiedOutput.sizeBytes} durationMs=${verifiedOutput.durationMs}")
             val evidence = OutputVerificationEvidence(

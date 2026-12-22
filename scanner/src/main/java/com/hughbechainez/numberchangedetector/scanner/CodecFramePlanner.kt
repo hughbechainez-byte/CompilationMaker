@@ -115,17 +115,24 @@ internal object CodecFramePlanner {
         return layout.position + planeY * layout.rowStride + planeX * layout.pixelStride
     }
 
-    fun convertToArgb(
+    inline fun convertToArgb(
         plan: CodecFramePlan,
         layouts: List<CodecPlaneLayout>,
         readByte: (planeIndex: Int, offset: Int) -> Int
     ): IntArray? {
         if (layouts.size < 3) return null
+        val yLayout = layouts[0]
+        val uLayout = layouts[1]
+        val vLayout = layouts[2]
+        // Keep the same integer sampling grid, but divide once per axis coordinate.
+        val columns = IntArray(plan.outputWidth) { x ->
+            ((plan.left + x).toLong() * plan.uprightWidth / plan.scaledWidth).toInt()
+        }
         val pixels = IntArray(plan.outputWidth * plan.outputHeight)
         for (y in 0 until plan.outputHeight) {
+            val uprightY = ((plan.top + y).toLong() * plan.uprightHeight / plan.scaledHeight).toInt()
             for (x in 0 until plan.outputWidth) {
-                val uprightX = ((plan.left + x).toLong() * plan.uprightWidth / plan.scaledWidth).toInt()
-                val uprightY = ((plan.top + y).toLong() * plan.uprightHeight / plan.scaledHeight).toInt()
+                val uprightX = columns[x]
                 val codedX: Int
                 val codedY: Int
                 when (plan.rotationDegrees) {
@@ -149,9 +156,9 @@ internal object CodecFramePlanner {
                 }
                 val sampleX = plan.crop.left + codedX
                 val sampleY = plan.crop.top + codedY
-                val yValue = readByte(0, planeOffset(layouts[0], plan.crop, sampleX, sampleY))
-                val uValue = readByte(1, planeOffset(layouts[1], plan.crop, sampleX, sampleY, chroma = true))
-                val vValue = readByte(2, planeOffset(layouts[2], plan.crop, sampleX, sampleY, chroma = true))
+                val yValue = readByte(0, planeOffset(yLayout, plan.crop, sampleX, sampleY))
+                val uValue = readByte(1, planeOffset(uLayout, plan.crop, sampleX, sampleY, chroma = true))
+                val vValue = readByte(2, planeOffset(vLayout, plan.crop, sampleX, sampleY, chroma = true))
                 pixels[y * plan.outputWidth + x] = yuvToArgb(yValue, uValue, vValue)
             }
         }

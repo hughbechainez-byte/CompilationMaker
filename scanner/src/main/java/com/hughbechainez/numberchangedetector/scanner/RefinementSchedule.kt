@@ -52,6 +52,17 @@ internal fun prefetchForwardFill(sampleTimes: List<Long>, range: IntRange): Bool
     return median <= 200L
 }
 
+/** Use the original checkpoint reads, before despiking can fill unreadable gaps. */
+internal fun hasTooFewReadableCheckpoints(coarse: List<StatePoint>): Boolean =
+    coarse.count { it.value != null } * 2L < coarse.size
+
 /** Only skip preliminary Turbo work when the full fallback is already mandatory. */
-internal fun shouldSkipTurboPreFallbackRefinement(profile: ScanProfile, nonSequential: Boolean): Boolean =
-    nonSequential && (profile == ScanProfile.FAST_TURBO_45 || profile == ScanProfile.HYPER_10)
+internal fun shouldSkipTurboPreFallbackRefinement(
+    profile: ScanProfile,
+    nonSequential: Boolean,
+    tooFewReadable: Boolean,
+    hasBrackets: Boolean
+): Boolean = hasBrackets && (nonSequential || tooFewReadable) && when (profile) {
+    ScanProfile.FAST_TURBO_45, ScanProfile.HYPER_15, ScanProfile.HYPER_10 -> true
+    else -> false
+}

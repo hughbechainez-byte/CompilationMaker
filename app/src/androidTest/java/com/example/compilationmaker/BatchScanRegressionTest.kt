@@ -207,6 +207,17 @@ class BatchScanRegressionTest {
                 assertEquals(recorded.scanMs + recorded.exportMs, recorded.totalMs)
                 assertEquals(CURRENT_TIMING_EPOCH, recorded.timingEpoch)
                 assertTrue((recorded.inputDurationMs ?: 0) > 0 && (recorded.outputDurationMs ?: 0) > 0)
+                // The worker writes the job benchmark atomically just after updating history.
+                val reports = File(ctx.filesDir, "benchmarks")
+                fun jobReport() = reports.listFiles()?.firstOrNull { it.name.endsWith("-${recorded.executionId}.json") }
+                await(10_000L, { "Missing verified job benchmark" }) { jobReport() != null }
+                val benchmark = JSONObject(requireNotNull(jobReport()).readText())
+                assertTrue(benchmark.getBoolean("outputMetadataReused"))
+                val output = benchmark.getJSONObject("output")
+                assertEquals(benchmark.getLong("outputBytes"), output.getLong("bytes"))
+                assertEquals(benchmark.getLong("outputDurationMs"), output.getLong("durationMs"))
+                assertTrue(output.getJSONArray("tracks").length() >= 2)
+                Log.i("BatchScanQA", "Verified job reused output metadata in ${benchmark.getLong("outputMetadataTelemetryMs")} ms")
                 val comparable = isEligibleLocalTiming(recorded, false)
                 Log.i("CM085PersonalQA", "verified single job=${recorded.executionId} comparable=$comparable " +
                     "scan=${recorded.scanMs} export=${recorded.exportMs} total=${recorded.totalMs} epoch=${recorded.timingEpoch}")

@@ -99,6 +99,29 @@ class PtsMatchTest {
 
 class PixelIdentityTest {
     @Test
+    fun rotatedCropsUseTheSamePixelsWithPaddingAndInterleavedChroma() {
+        val crop = CodecCrop(6, 10, 143, 87)
+        val layouts = listOf(
+            CodecPlaneLayout(17, 160, 1),
+            CodecPlaneLayout(7, 144, 2),
+            CodecPlaneLayout(8, 144, 2)
+        )
+        fun byteAt(plane: Int, offset: Int) = (offset * 37 + plane * 73) and 255
+        for (rotation in listOf(0, 90, 180, 270)) {
+            val plan = requireNotNull(CodecFramePlanner.plan(crop, 97, rotation, ScanWindow(.21f, .17f, .42f, .63f)))
+            val actual = requireNotNull(CodecFramePlanner.convertToArgb(plan, layouts, ::byteAt))
+            val expected = IntArray(plan.outputWidth * plan.outputHeight) { index ->
+                val pixel = plan.codedPixel(index % plan.outputWidth, index / plan.outputWidth)
+                val x = pixel.x - crop.left
+                val y = pixel.y - crop.top
+                val chroma = (y / 2) * 144 + (x / 2) * 2
+                legacyYuvToArgb(byteAt(0, 17 + y * 160 + x), byteAt(1, 7 + chroma), byteAt(2, 8 + chroma))
+            }
+            assertArrayEquals("rotation=$rotation", expected, actual)
+        }
+    }
+
+    @Test
     fun zeroOriginUnrotatedConversionMatchesLegacyNestedLoopFormula() {
         val crop = CodecCrop(left = 0, top = 0, right = 4, bottom = 4)
         val plan = requireNotNull(

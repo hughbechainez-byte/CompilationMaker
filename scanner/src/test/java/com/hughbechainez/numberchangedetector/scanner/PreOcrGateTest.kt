@@ -6,6 +6,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreOcrGateTest {
+    @Test fun overlayShapeOwnsItsPackedPixelsAfterTheLaneReusesTheInputBuffer() {
+        val cache = CoarseOverlayCache()
+        val pixels = IntArray(64) { if (it < 16) 0xffffff else 0 }
+        val shape = requireNotNull(cache.shape(8, 8, pixels))
+        pixels.fill(0)
+        assertEquals(CoarseOverlayCache.Shape(8, 8, ByteArray(16) { if (it < 4) 0xaa.toByte() else 0 }), shape)
+        assertEquals(null, cache.shape(8, 8, pixels))
+        assertEquals(null, cache.shape(8, 8, IntArray(63)))
+    }
+
     @Test
     fun identicalAndSubFourMeanDeltasSkipButFourDoesNot() {
         val previous = IntArray(256) { 100 }

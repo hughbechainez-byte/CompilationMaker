@@ -216,9 +216,12 @@ class CornerNumberTransitionDetector(
                         val cropped = if (frame.roiAlreadyApplied) frame.bitmap else crop(frame.bitmap, roi)
                         if (!frame.roiAlreadyApplied) count("cropWorkMs", now() - cropStarted)
                         try {
-                            val shape = if (reusePixels && !exactPresentationTime) coarseOverlays.shape(cropped) else null
+                            var shape: CoarseOverlayCache.Shape? = null
                             if (reusePixels) {
                                 val samePixels = lane.pixels.match(cropped, aggressive)
+                                if (samePixels == null && !exactPresentationTime) {
+                                    shape = lane.pixels.currentShape(coarseOverlays)
+                                }
                                 val previous = samePixels ?: coarseOverlays.match(shape)
 
                                 if (previous != null) {
@@ -660,10 +663,12 @@ class CornerNumberTransitionDetector(
                     if (nonSequential) {
                         warnings += "One or more coarse states were non-sequential; inspect those rows before integration."
                     }
-                    // The whole Turbo refinement is discarded for a non-sequential coarse
-                    // timeline. Exact work here does not seed the fresh full-resolution
-                    // fallback lane or its coarse overlay cache. Keep that fallback intact.
-                    val skippedPreFallbackRefinement = shouldSkipTurboPreFallbackRefinement(request.profile, nonSequential)
+                    // Neither exact probes nor retries can reverse these coarse fallback
+                    // conditions. The full-resolution fallback starts with a fresh lane.
+                    val tooFewReadable = turbo45 && hasTooFewReadableCheckpoints(coarse)
+                    val skippedPreFallbackRefinement = shouldSkipTurboPreFallbackRefinement(
+                        request.profile, nonSequential, tooFewReadable, hasBrackets = brackets.isNotEmpty()
+                    )
                     val (standardMarks, failedStandard) = if (skippedPreFallbackRefinement) {
                         currentCoroutineContext().ensureActive()
                         count("turboPreFallbackRefinementShortCircuits")
@@ -684,8 +689,8 @@ class CornerNumberTransitionDetector(
                     val suspicious = when {
                         nonSequential -> "non-sequential checkpoint numbers"
                         unresolved.isNotEmpty() -> "unresolved transitions"
-                        detected.isEmpty() -> "no confirmed transitions"
-                        coarse.count { it.value != null } * 2 < coarse.size -> "too few readable checkpoints"
+                        detected.isEmpty() && !skippedPreFallbackRefinement -> "no confirmed transitions"
+                        tooFewReadable -> "too few readable checkpoints"
                         else -> null
                     }
                     if (turbo45 && suspicious != null) {
@@ -707,7 +712,6 @@ class CornerNumberTransitionDetector(
                                 nonSequentialCandidateCount++
                             }
                         }
-                        val tooFewReadable = coarse.count { it.value != null } * 2 < coarse.size
                         val shadowCoverage = summarizeTurboShadowCoverage(
                             candidates = shadowCandidates,
                             durationMs = metadata.durationMs,

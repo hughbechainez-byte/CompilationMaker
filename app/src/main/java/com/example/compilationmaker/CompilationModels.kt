@@ -295,8 +295,14 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
         verified
     }
 
-    suspend fun verifyCompilationOutput(output: File): VerifiedCompilationOutput = withContext(Dispatchers.IO) {
-        val structure = verifyCompilationStructure(output)
+    suspend fun verifyCompilationOutput(output: File): VerifiedCompilationOutput =
+        verifyCompilationOutput(output, null)
+
+    internal suspend fun verifyCompilationOutput(
+        output: File,
+        metadata: OutputMetadataCapture?
+    ): VerifiedCompilationOutput = withContext(Dispatchers.IO) {
+        val structure = verifyCompilationStructure(output, metadata)
 
         val readableUri = FileProvider.getUriForFile(
             context,
@@ -324,7 +330,10 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
     internal suspend fun verifyIntermediateCompilation(output: File): VerifiedCompilationStructure =
         verifyCompilationStructure(output)
 
-    private suspend fun verifyCompilationStructure(output: File): VerifiedCompilationStructure = withContext(Dispatchers.IO) {
+    private suspend fun verifyCompilationStructure(
+        output: File,
+        metadata: OutputMetadataCapture? = null
+    ): VerifiedCompilationStructure = withContext(Dispatchers.IO) {
         if (!output.exists() || !output.isFile || !output.canRead() || output.length() <= 0L) {
             throw IllegalStateException("Exported compilation was not written successfully")
         }
@@ -343,6 +352,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
             }
             if (!hasVideo) throw IllegalStateException("Exported compilation has no video track")
             if (duration <= 0L) throw IllegalStateException("Exported compilation has no readable duration")
+            metadata?.collect(retriever, extractor)
             duration
         } finally {
             runCatching { retriever.release() }
