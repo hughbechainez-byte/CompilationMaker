@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.85",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.85",
+  "version": "v0.17.86",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.86",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.85/CompilationMaker-v0.17.85.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.86/CompilationMaker-v0.17.86.apk"
   },
-  "notes": "Cleaner Scan, Compile, and Export controls in light and dark themes. Real completed jobs build a private timing history for comparable work on this phone; unused choices are labeled, and lab results stay separate. Includes comparisons for Hybrid Trim, fast copy and Standard export. Existing defaults and processing modes are unchanged.",
+  "notes": "Performance test build. HyperFast 15s, HyperFast 10s and Turbo 45s skip unnecessary refinement when a full safety scan is already required. On a 150-second Android 15 emulator clip where the counter appeared late, HyperFast 15s took 19% less time to scan and 5% less time through export over five runs. All cuts and decoded frames matched v0.17.85. The app also reuses pixels while scanning and reads export metadata during verification. Encoding settings and safety checks are unchanged.",
   "updates": [
+    {
+      "version": "v0.17.86",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.86",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.86/CompilationMaker-v0.17.86.apk",
+      "notes": "Performance test build. HyperFast 15s, HyperFast 10s and Turbo 45s skip unnecessary refinement when a full safety scan is already required. On a 150-second Android 15 emulator clip where the counter appeared late, HyperFast 15s took 19% less time to scan and 5% less time through export over five runs. All cuts and decoded frames matched v0.17.85. The app also reuses pixels while scanning and reads export metadata during verification. Encoding settings and safety checks are unchanged."
+    },
     {
       "version": "v0.17.85",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.85",
