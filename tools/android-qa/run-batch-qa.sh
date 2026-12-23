@@ -67,7 +67,7 @@ for attempt in 1 2; do
     # The instrumentation output, not merely adb's exit code, is the test gate.
     if device shell am instrument -w -r -e class com.example.compilationmaker.BatchScanRegressionTest \
         "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report" &&
-        grep -Eq 'OK \(5 tests\)' "$report"; then
+        grep -Eq 'OK \(6 tests\)' "$report"; then
         device logcat -d -s BatchScanQA:I
         # Verify the staged private clip without loosening the release FileProvider contract.
         device shell am instrument -w -r -e class com.example.compilationmaker.IntermediateCompilationVerificationTest \

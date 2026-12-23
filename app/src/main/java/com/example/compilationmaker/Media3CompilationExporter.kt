@@ -34,6 +34,7 @@ internal class Media3CompilationExporter(context: Context) {
         output: File,
         streamCopy: Boolean = false,
         hybrid: Boolean = false,
+        directVideo: Boolean = false,
         scope: String = "composition",
         telemetry: (org.json.JSONObject) -> Unit = {},
         progress: (message: String, percent: Int) -> Unit
@@ -52,7 +53,8 @@ internal class Media3CompilationExporter(context: Context) {
         fun event(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
             runCatching { telemetry(extra.put("mode",mode).put("event",kind).put("elapsedMs",android.os.SystemClock.elapsedRealtime()-started)) }
         }
-        event("started", org.json.JSONObject().put("requestedMode", mode).put("scope", scope))
+        event("started", org.json.JSONObject().put("requestedMode", mode).put("scope", scope)
+            .put("directVideo", directVideo))
         val completed = org.json.JSONObject()
         suspendCancellableCoroutine { continuation ->
             val handler = Handler(Looper.getMainLooper())
@@ -112,13 +114,18 @@ internal class Media3CompilationExporter(context: Context) {
                         .setTransmuxAudio(true)
                         .setTransmuxVideo(streamCopy)
                         .build()
+                    val pipeline = if (directVideo && android.os.Build.VERSION.SDK_INT >= 31) {
+                        check(!hybrid && !streamCopy)
+                        DirectVideoPipeline(DirectFrameLedger(segments))
+                    } else null
                     val listener = object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                             stopProgressTicker()
                             transformer = null
                             if (!continuation.isActive) return
                             try {
-                                val details=org.json.JSONObject()
+                                if (android.os.Build.VERSION.SDK_INT >= 31) pipeline?.verify(exportResult.videoFrameCount)
+                                val details=org.json.JSONObject().put("directVideo", pipeline != null)
                                 // Read available public Media3 fields across library versions; absent fields remain absent.
                                 for(name in listOf("durationMs","fileSizeBytes","videoFrameCount","averageVideoBitrate","averageAudioBitrate","videoEncoderName","audioEncoderName","videoMimeType","audioMimeType","videoConversionProcess","audioConversionProcess","optimizationResult","width","height","channelCount","sampleRate")) runCatching {
                                     val value=exportResult.javaClass.getField(name).get(exportResult)
@@ -157,6 +164,7 @@ internal class Media3CompilationExporter(context: Context) {
                         val method=builder.javaClass.methods.firstOrNull { it.name=="experimentalSetTrimOptimizationEnabled" && it.parameterTypes.size==1 } ?: error("Media3 trim optimization unavailable")
                         method.invoke(builder,true)
                     }
+                    if (android.os.Build.VERSION.SDK_INT >= 31) pipeline?.configure(builder, appContext)
                     val activeTransformer=builder.build()
                     transformer = activeTransformer
 

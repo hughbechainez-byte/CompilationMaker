@@ -9,6 +9,8 @@ import androidx.core.content.FileProvider
 import java.io.File
 import com.hughbechainez.numberchangedetector.scanner.PtsIndex
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Exact clip window used by CanonicalScannerBridge → Media3 export. */
@@ -312,14 +314,39 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                 return@withContext copy
             }
         }
-        val exactDetails = Media3CompilationExporter(context).export(sourceUri, exactSegments, output, telemetry=exportTelemetry) { message, percent ->
-            progress(message, percent)
+        suspend fun renderExact(directVideo: Boolean): Pair<org.json.JSONObject, VerifiedCompilationOutput> {
+            val details = Media3CompilationExporter(context).export(
+                sourceUri, exactSegments, output, directVideo = directVideo, telemetry = exportTelemetry, progress = progress
+            )
+            val result = verifyCompilationOutput(output)
+            val delta = kotlin.math.abs(result.durationMs - expectedDurationMs)
+            check(delta <= 2_000L) {
+                "Export duration ${result.durationMs}ms differs from exact clip plan ${expectedDurationMs}ms by ${delta}ms"
+            }
+            return details to result
         }
 
-        val verified = verifyCompilationOutput(output)
-        val durationDeltaMs = kotlin.math.abs(verified.durationMs - expectedDurationMs)
-        check(durationDeltaMs <= 2_000L) {
-            "Export duration ${verified.durationMs}ms differs from exact clip plan ${expectedDurationMs}ms by ${durationDeltaMs}ms"
+        val tryDirect = android.os.Build.VERSION.SDK_INT >= 31 && !fastExport && !hybridExport &&
+            format == ExportFormat.Mp4 && transitionStyle == TransitionStyle.Instant &&
+            exactSegments.size > 1 && expectedDurationMs >= 120_000L
+        val (exactDetails, verified) = if (tryDirect) {
+            try {
+                renderExact(true)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
+                runCatching {
+                    exportTelemetry(org.json.JSONObject().put("event", "direct_video_fallback")
+                        .put("mode", "exact").put("errorType", failure.javaClass.simpleName))
+                }
+                AppLog.i(context, tag, "[export] Direct video unavailable: ${failure.javaClass.simpleName}")
+                progress("Retrying exact export with standard video processing", 57)
+                // A new exporter replaces any partial file. Only record a verified result.
+                renderExact(false)
+            }
+        } else {
+            renderExact(false)
         }
         reuse?.record(verified)
         recordVerified(exactDetails, ExportTelemetry.directCounts(exactDetails, exactSegments.size))

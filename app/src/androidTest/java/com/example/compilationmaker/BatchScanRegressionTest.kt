@@ -96,6 +96,28 @@ class BatchScanRegressionTest {
 
     private fun video(name: String): Uri = videos.getValue(name)
 
+    @Test fun freshLongExportPreservesAllFramesAcrossExactCuts(): Unit = runBlocking {
+        val file = File(ctx.filesDir, "compilations/direct-${UUID.randomUUID()}.mp4")
+        val events = mutableListOf<JSONObject>()
+        try {
+            val result = VideoCompilationEngine(ctx).use { engine ->
+                engine.renderCompilation(
+                    video("Batch_Match.mp4"),
+                    listOf(SegmentWindow(0, 40_000), SegmentWindow(44_000, 84_000), SegmentWindow(88_000, 128_000)),
+                    ExportQuality.Medium, ExportFormat.Mp4, TransitionStyle.Instant,
+                    outputFile = file, exportTelemetry = { events += it }, progress = { _, _ -> }
+                )
+            }
+            val final = events.single { it.optString("event") == "verified_final_export" }
+            assertEquals("transcoded", final.getString("actualVideoMethod"))
+            assertTrue("Expected direct video on the Android 15 lab device: $events", final.getBoolean("directVideo"))
+            assertEquals(240, final.getInt("videoFrameCount"))
+            assertTrue(kotlin.math.abs(result.durationMs - 120_000L) <= 50)
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun completionSwitchesAreVisibleAndPersistAcrossActivityRecreation() {
         val settings = CompletionAutomation(ctx)
         val original = settings.options()
