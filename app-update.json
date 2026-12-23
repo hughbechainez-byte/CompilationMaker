@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.86",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.86",
+  "version": "v0.17.87",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.87",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.86/CompilationMaker-v0.17.86.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.87/CompilationMaker-v0.17.87.apk"
   },
-  "notes": "Performance test build. HyperFast 15s, HyperFast 10s and Turbo 45s skip unnecessary refinement when a full safety scan is already required. On a 150-second Android 15 emulator clip where the counter appeared late, HyperFast 15s took 19% less time to scan and 5% less time through export over five runs. All cuts and decoded frames matched v0.17.85. The app also reuses pixels while scanning and reads export metadata during verification. Encoding settings and safety checks are unchanged.",
+  "notes": "Performance test build. Fast 30s with ROI reuse now keeps the decoder open for eligible checkpoints and single-digit refinement on long videos. Repeating an identical Standard MP4 export can reuse the last verified file after checking the source, settings, cuts and file contents. This works in the same app session on Android 11 or later for supported local videos and outputs up to 128 MiB each. A changed or unavailable file triggers a fresh render. First-time encoding is not faster in our tests.",
   "updates": [
+    {
+      "version": "v0.17.87",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.87",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.87/CompilationMaker-v0.17.87.apk",
+      "notes": "Performance test build. Fast 30s with ROI reuse now keeps the decoder open for eligible checkpoints and single-digit refinement on long videos. Repeating an identical Standard MP4 export can reuse the last verified file after checking the source, settings, cuts and file contents. This works in the same app session on Android 11 or later for supported local videos and outputs up to 128 MiB each. A changed or unavailable file triggers a fresh render. First-time encoding is not faster in our tests."
+    },
     {
       "version": "v0.17.86",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.86",
