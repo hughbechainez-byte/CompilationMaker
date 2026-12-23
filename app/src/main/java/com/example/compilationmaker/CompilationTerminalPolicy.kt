@@ -64,7 +64,8 @@ internal fun decidePipelineTerminalOutcome(
     output: OutputVerificationEvidence?,
     failure: PipelineStageFailure? = null,
     userCancelled: Boolean = false,
-    provisional: Boolean = false
+    provisional: Boolean = false,
+    noResultReason: NoResultReason? = null
 ): PipelineTerminalDecision {
     if (userCancelled) {
         return PipelineTerminalDecision(
@@ -81,6 +82,15 @@ internal fun decidePipelineTerminalOutcome(
             stage = failure.stage,
             message = failure.cause.message ?: failure.cause::class.java.simpleName,
             cause = failure.cause
+        )
+    }
+
+    // A scan with read failures and no usable observations must remain retryable in a batch.
+    if (clipCount == 0 && noResultReason == NoResultReason.READ_ERRORS) {
+        return PipelineTerminalDecision(
+            kind = PipelineTerminalKind.FAILURE,
+            stage = PipelineTerminalStage.BUILDING_CLIP_PLAN,
+            message = noResultReason.message
         )
     }
 

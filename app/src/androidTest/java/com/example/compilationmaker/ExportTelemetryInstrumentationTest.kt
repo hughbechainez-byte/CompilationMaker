@@ -36,6 +36,13 @@ class ExportTelemetryInstrumentationTest {
             assertTrue("The generated test fixture must be staged", copied > 1_000_000L)
             runBlocking {
                 withTimeout(90_000) {
+                    // One-second GOPs, 48 kHz AAC. Preserve aligned, near-sync and short cuts.
+                    val unaligned = SegmentWindow(1_500L, 3_000L)
+                    val probes = listOf(
+                        unaligned, SegmentWindow(3_000L, 5_000L),
+                        SegmentWindow(5_980L, 7_000L), SegmentWindow(7_500L, 7_900L)
+                    )
+                    assertEquals(setOf(unaligned), probeTrimPrefixes(context, Uri.fromFile(source), probes))
                     VideoCompilationEngine(context).use { engine ->
                         suspend fun run(requestCopy: Boolean, file: File): Pair<VerifiedCompilationOutput, JSONObject> {
                             val events = mutableListOf<JSONObject>()

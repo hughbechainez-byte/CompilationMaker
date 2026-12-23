@@ -12,18 +12,23 @@ internal class RoiRecognitionCache {
     private var aggressive = false
     private var eligible = false
 
-    fun match(crop: Bitmap, aggressive: Boolean): DigitEvidence? {
-        val count = crop.width.toLong() * crop.height
+    fun match(crop: Bitmap, aggressive: Boolean): DigitEvidence? =
+        matchPixels(crop.width, crop.height, aggressive) { pixels ->
+            crop.getPixels(pixels, 0, crop.width, 0, 0, crop.width, crop.height)
+        }
+
+    internal fun matchPixels(w: Int, h: Int, aggressive: Boolean, read: (IntArray) -> Unit): DigitEvidence? {
+        val count = w.toLong() * h
         eligible = count in 1..65536
         if (!eligible) return null
-        if (width != crop.width || height != crop.height || this.aggressive != aggressive) {
+        if (width != w || height != h || this.aggressive != aggressive) {
             entries.clear()
-            width = crop.width
-            height = crop.height
+            width = w
+            height = h
             this.aggressive = aggressive
             buffer = IntArray(count.toInt())
         }
-        crop.getPixels(buffer, 0, width, 0, 0, width, height)
+        read(buffer)
         return entries.firstOrNull { it.pixels.contentEquals(buffer) }?.evidence
     }
 
@@ -39,6 +44,17 @@ internal class RoiRecognitionCache {
         buffer = spare
     }
 }
+
+/** FAST reuses only successful, unambiguous, pixel-identical reads at the same resolution.
+ * A coarse vote, failed read or uncertain 6/9 must never stand in for a new exact observation.
+ */
+internal fun DigitEvidence.canMemoizeFastExact(): Boolean =
+    status == DigitRecognitionStatus.PARSED && parsedNumber != null &&
+        actualFramePtsMs == requestedTimeMs && parsedNumber != 6 && parsedNumber != 9 &&
+        confidence >= 0.65f
+
+internal fun DigitEvidence.atExactFrame(requestedMs: Long, actualMs: Long?): DigitEvidence =
+    copy(requestedTimeMs = requestedMs, actualFramePtsMs = actualMs, elapsedMs = 0L)
 
 /** Reuse coarse classifications only for two-tone overlays independently read the same way twice. */
 internal class CoarseOverlayCache {

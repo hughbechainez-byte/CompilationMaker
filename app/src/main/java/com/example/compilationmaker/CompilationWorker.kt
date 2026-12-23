@@ -1,5 +1,6 @@
 package com.example.compilationmaker
 
+import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -15,17 +16,13 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.hughbechainez.numberchangedetector.scanner.ScanSourceException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
@@ -104,43 +101,67 @@ class CompilationWorker(
         batchTotal = plan.items.size
         batchFinished = batchTotal - pending.size
         promoteToForeground("starting", "Preparing batch", 0)?.let { return@withContext it }
-        val cursor = AtomicInteger(0)
         val lanes = plan.laneCount.coerceAtMost(pending.size)
-        AppLog.i(applicationContext,"CompilationWorker","[batch] starting $lanes processing lane(s), one export at a time")
-        coroutineScope {
-            List(lanes) {
-                async {
-                    while (true) {
-                        ensureActive()
-                        val index = cursor.getAndIncrement()
-                        if (index >= pending.size) break
-                        val item = pending[index]
-                        val progress = beginItem(item)
-                        val result = try {
-                            compileVideo(queue.inputFor(plan,item), alreadyForeground = true,
-                                progress = progress, refinementLimit = if (lanes > 1) 1 else null)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            recordHandledWorkerFailure(applicationContext,"CompilationWorker","Batch item failed",failure)
-                            Result.failure(workDataOf(KEY_ERROR_MESSAGE to (failure.message ?: "Compilation failed")))
-                        }
-                        val data = when (result) {
-                            is Result.Success -> result.outputData
-                            is Result.Failure -> result.outputData
-                            else -> workDataOf(KEY_ERROR_MESSAGE to "Compilation interrupted; retry this video")
-                        }
-                        queue.finish(item.id, queue.outcome(data))
-                        completeItem(progress)
-                    }
+        val limit = if (lanes == 1 || pending.size <= lanes) lanes else runCatching {
+            val manager = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val memory = ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
+            val runtime = Runtime.getRuntime()
+            val headroom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+            batchActiveLimit(lanes, pending.size, manager.isLowRamDevice || memory.lowMemory, headroom)
+        }.getOrDefault(lanes)
+        val pipeline = BatchPipeline(lanes, limit, android.os.SystemClock::elapsedRealtime)
+        AppLog.i(applicationContext, "CompilationWorker", "[batch] $lanes scan lanes, $limit active items, one export at a time")
+        var status = "interrupted"
+        try {
+            pipeline.process(pending) { item, slot ->
+                val progress = beginItem(item)
+                val result = try {
+                    compileVideo(queue.inputFor(plan, item), alreadyForeground = true, progress = progress,
+                        refinementLimit = if (lanes > 1) 1 else null, batchSlot = slot)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    recordHandledWorkerFailure(applicationContext, "CompilationWorker", "Batch item failed", failure)
+                    Result.failure(workDataOf(KEY_ERROR_MESSAGE to (failure.message ?: "Compilation failed")))
                 }
-            }.awaitAll()
+                val data = when (result) {
+                    is Result.Success -> result.outputData
+                    is Result.Failure -> result.outputData
+                    else -> workDataOf(KEY_ERROR_MESSAGE to "Compilation interrupted; retry this video")
+                }
+                val outcome = queue.outcome(data)
+                queue.finish(item.id, outcome)
+                completeItem(progress)
+                outcome.outcome
+            }
+            status = "completed"
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            status = "cancelled"
+            throw cancelled
+        } finally {
+            // Attempt-level wall time stays separate from job timings and personal history.
+            runCatching {
+                val summary = pipeline.summary(plan.id, batchTotal, pending.size, runAttemptCount, status)
+                    .put("version", BuildConfig.VERSION_NAME).put("versionCode", BuildConfig.VERSION_CODE)
+                    .put("finishedAt", System.currentTimeMillis())
+                val dir = File(applicationContext.filesDir, "benchmarks").apply { mkdirs() }
+                val target = File(dir, "${summary.getLong("finishedAt")}-batch-$id.json")
+                val temp = File(dir, ".${target.name}.tmp")
+                try {
+                    temp.writeText(summary.toString(2))
+                    check(temp.renameTo(target))
+                } finally {
+                    temp.delete()
+                }
+                AppLog.i(applicationContext, "CompilationWorker", "[batch] $summary")
+            }.onFailure { AppLog.w(applicationContext, "CompilationWorker", "Batch timing unavailable", it) }
         }
-        Result.success()
     }
 
     private suspend fun compileVideo(settings: Data = inputData, alreadyForeground: Boolean = false,
-        progress: VideoProgress = singleProgress, refinementLimit: Int? = null): Result = withContext(Dispatchers.IO) {
+        progress: VideoProgress = singleProgress, refinementLimit: Int? = null,
+        batchSlot: BatchPipeline.Slot? = null): Result = withContext(Dispatchers.IO) {
         val workId = progress.item?.id?.toString() ?: id.toString()
         val jobStore = CompilationJobStore(applicationContext)
         if (!alreadyForeground) promoteToForeground("starting", "Preparing compilation", 0)?.let {
@@ -268,6 +289,7 @@ class CompilationWorker(
             if (!scanResult.success) {
                 throw scanResult.failure ?: IllegalStateException(scanResult.failureReason ?: "Scan failed")
             }
+            batchSlot?.scannedDurationMs = scanResult.durationMs
 
             if (scanResult.strategyFallbackUsed) {
                 fallbackUsed = true
@@ -318,14 +340,13 @@ class CompilationWorker(
                 val decision = decidePipelineTerminalOutcome(
                     candidateCount = scanResult.candidateCount,
                     clipCount = 0,
-                    output = null
+                    output = null,
+                    noResultReason = scanResult.noResultReason.takeUnless { scanResult.scanBudgetReached }
                 )
                 val message = if (scanResult.candidateCount == 0 && scanResult.scanBudgetReached) {
                     "No transitions detected before scan budget expired"
-                } else if (scanResult.candidateCount == 0) {
-                    "No transition candidates were detected"
                 } else {
-                    decision.message
+                    scanResult.noResultReason?.message ?: decision.message
                 }
                 reportPath?.let { augmentReport(it, fallbackUsed, failureReason ?: message) }
                 val terminalState = if (decision.kind == PipelineTerminalKind.NO_RESULTS) {
@@ -355,6 +376,7 @@ class CompilationWorker(
                         KEY_REPORT_PATH to reportPath.orEmpty(),
                         KEY_FALLBACK_USED to fallbackUsed,
                         KEY_NO_TRANSITIONS_DETECTED to noResults,
+                        KEY_CHECK_SCAN_AREA to (scanResult.noResultReason == NoResultReason.UNREADABLE_COUNTER),
                         CompilationJobContract.KEY_PIPELINE_STATE to terminalState.name,
                         CompilationJobContract.KEY_ERROR_STAGE to (decision.stage?.name?.lowercase() ?: "finalizing"),
                         CompilationJobContract.KEY_ERROR_TYPE to decision.kind.name
@@ -366,7 +388,7 @@ class CompilationWorker(
             setForegroundCompat(progress, "export", "Assembling compilation", 55, fallbackUsed)
             // Export serially: concurrent scanning is allowed, but only one Media3 encoder is active.
             benchmark.exportQueued()
-            val renderedOutput = exportMutex.withLock {
+            val renderedOutput = exportMutex.withBatchExport(batchSlot) {
                 benchmark.exportStarted()
                 engine.renderCompilation(
                 sourceUri = sourceUri,
@@ -529,7 +551,8 @@ class CompilationWorker(
             AppLog.i(applicationContext, "CompilationWorker", "[worker] returning cancelled thread=${Thread.currentThread().name}")
             propagateWorkerCancellation(cancelled)
         } catch (e: Exception) {
-            val persistedStage = jobStore.load()?.takeIf { it.workId == workId }?.stage.orEmpty().ifBlank { "finalizing" }
+            val persistedStage = if (e is ScanSourceException) "source_open"
+                else jobStore.load()?.takeIf { it.workId == workId }?.stage.orEmpty().ifBlank { "finalizing" }
             benchmark.terminal("failed",persistedStage,e)
             val policyStage = when {
                 "verify" in persistedStage -> PipelineTerminalStage.VERIFYING
@@ -604,6 +627,7 @@ class CompilationWorker(
                     CompilationPreviewClassification.CONFIRMED
                 },
                 transitionSummaries = result.transitionSummaries,
+                noResultReason = result.noResultReason,
                 ptsIndex = result.ptsIndex
             )
         } catch (cancelled: CancellationException) {
@@ -844,6 +868,7 @@ class CompilationWorker(
         val candidateCount: Int = 0,
         val candidateTimestampsMs: List<Long> = emptyList(),
         val scanBudgetReached: Boolean = false,
+        val noResultReason: NoResultReason? = null,
         val visualFallbackUsed: Boolean = false,
         val confirmedTransitionCount: Int = 0,
         val provisionalTransitionCount: Int = 0,
@@ -876,6 +901,7 @@ class CompilationWorker(
         const val KEY_REPORT_PATH = "reportPath"
         const val KEY_FALLBACK_USED = "fallbackUsed"
         const val KEY_NO_TRANSITIONS_DETECTED = "noTransitionsDetected"
+        const val KEY_CHECK_SCAN_AREA = "checkScanArea"
         const val KEY_ERROR_MESSAGE = "errorMessage"
 
     }

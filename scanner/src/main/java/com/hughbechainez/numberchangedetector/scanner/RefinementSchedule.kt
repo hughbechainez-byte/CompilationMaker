@@ -35,6 +35,20 @@ internal fun forwardFillRange(low: Int, high: Int, lastIndex: Int): IntRange {
     return start..end
 }
 
+/** Preserve decode order while deferring the unused suffix of a dense confirmation window. */
+internal class ForwardFillCursor(private val indices: List<Int>) {
+    private var next = 0
+    val remaining: Int get() = indices.size - next
+    val lastPending: Int? get() = indices.lastOrNull()?.takeIf { remaining > 0 }
+
+    suspend fun through(index: Int, read: suspend (Int) -> Unit) {
+        while (next < indices.size && indices[next] <= index) {
+            read(indices[next])
+            next++
+        }
+    }
+}
+
 internal fun prefetchForwardFill(sampleTimes: List<Long>, range: IntRange): Boolean {
     if (range.isEmpty() || range.count() < 2) return false
     if (range.first < 0 || range.last >= sampleTimes.size) return false

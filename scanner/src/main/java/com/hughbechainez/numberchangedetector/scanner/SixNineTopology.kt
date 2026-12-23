@@ -5,6 +5,16 @@ import kotlin.math.max
 
 enum class SixNineDecision { SIX, NINE, AMBIGUOUS, NOT_APPLICABLE }
 
+/** Diagnostics only. A jump never changes confirmation or authorizes a correction. */
+internal fun isSixNineJump(from: Int?, to: Int): Boolean =
+    from != null && to != from + 1 && (from == 6 || from == 9 || to == 6 || to == 9)
+
+internal fun TransitionMark.hasAmbiguousSixNineEvidence(): Boolean =
+    (toNumber == 6 || toNumber == 9) && evidence.any {
+        it.actualFramePtsMs == actualFramePtsMs && it.parsedNumber == toNumber &&
+            it.topologyDecision == SixNineDecision.AMBIGUOUS.name
+    }
+
 data class RectLike(
     val left: Int,
     val top: Int,

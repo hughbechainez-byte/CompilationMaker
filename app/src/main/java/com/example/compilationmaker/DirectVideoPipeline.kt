@@ -32,7 +32,10 @@ import java.util.concurrent.Executor
  */
 @RequiresApi(31)
 @OptIn(UnstableApi::class)
-internal class DirectVideoPipeline(private val frames: DirectFrameLedger) {
+internal class DirectVideoPipeline(
+    private val frames: DirectFrameLedger,
+    private val fastExport: Boolean = false
+) {
     private data class Source(val width: Int, val height: Int, val space: Int) {
         val color = ColorInfo.Builder().setColorSpace(space).setColorRange(C.COLOR_RANGE_LIMITED)
             .setColorTransfer(C.COLOR_TRANSFER_SDR).build()
@@ -129,7 +132,12 @@ internal class DirectVideoPipeline(private val frames: DirectFrameLedger) {
     private inner class Encoders(private val stock: Codec.EncoderFactory) : Codec.EncoderFactory by stock {
         override fun createForVideoEncoding(format: Format, logSessionId: LogSessionId?): Codec {
             val expected = checkNotNull(source)
-            val input = format.buildUpon().setColorInfo(expected.color).build()
+            val input = format.buildUpon().setColorInfo(expected.color).apply {
+                if (fastExport) {
+                    fastSdBitrate(format.width, format.height, format.frameRate, format.averageBitrate)
+                        ?.let { setAverageBitrate(it) }
+                }
+            }.build()
             val encoder = stock.createForVideoEncoding(input, logSessionId)
             return object : Codec by encoder {
                 override fun getOutputFormat(): Format? {

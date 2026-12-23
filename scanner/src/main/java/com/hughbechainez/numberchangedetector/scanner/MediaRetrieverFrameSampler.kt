@@ -17,11 +17,31 @@ class MediaRetrieverFrameSampler(
 ) : FrameSampler {
     private val enumeratedPresentationTimesMs = HashSet<Long>()
     private val appContext = context.applicationContext
-    private val retriever = MediaMetadataRetriever().apply {
-        setDataSource(appContext, sourceUri)
+    private val opened = openScanSource(
+        allowDescriptor = sourceUri.scheme == "content",
+        create = { MediaMetadataRetriever() },
+        release = { it.release() }
+    ) { reader, descriptor ->
+        if (descriptor) {
+            val asset = appContext.contentResolver.openAssetFileDescriptor(sourceUri, "r")
+                ?: throw java.io.FileNotFoundException()
+            asset.use {
+                if (it.declaredLength >= 0L) {
+                    reader.setDataSource(it.fileDescriptor, it.startOffset, it.declaredLength)
+                } else {
+                    check(it.startOffset == 0L)
+                    reader.setDataSource(it.fileDescriptor)
+                }
+            }
+        } else {
+            reader.setDataSource(appContext, sourceUri)
+        }
+        readMetadata(reader)
     }
+    private val retriever = opened.first
+    override val metadata = opened.second
 
-    override val metadata: SourceVideoMetadata = SourceVideoMetadata(
+    private fun readMetadata(retriever: MediaMetadataRetriever) = SourceVideoMetadata(
         durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
             ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
         encodedWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
@@ -135,12 +155,20 @@ class MediaRetrieverFrameSampler(
         val plan = CodecFramePlanner.plan(crop, width, metadata.rotationDegrees, decodeRoi) ?: return
         if (plan.nativeRoiForFiltering() != null) longScanWidth = width
     }
+    // Select the same provider as a full scheduled fill, even if its tail was
+    // unnecessary. PersistentCodecSampler independently tracks real decoder PTS
+    // and checks every returned frame. This hint never marks a frame as decoded.
     private var previousExactMs: Long? = null
+    internal fun finishDeferredFill(lastScheduledMs: Long) {
+        previousExactMs = lastScheduledMs
+    }
     private var codecSampler: PersistentCodecSampler? = null
     private var codecDisabled = false
     private var consecutiveCodecHardFailures = 0
     private var decodeRoi: ScanWindow? = null
-    private val codecDiagnosticMetrics = linkedMapOf<String, Long>()
+    private val codecDiagnosticMetrics = linkedMapOf<String, Long>().apply {
+        if (opened.third) put("sourceDescriptorRecoveries", 1L)
+    }
     private var persistentExtractor: MediaExtractor? = null
     override fun enableIndexedRefinement() { indexed = true }
 

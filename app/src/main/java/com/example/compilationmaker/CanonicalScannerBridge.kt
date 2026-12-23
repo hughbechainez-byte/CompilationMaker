@@ -8,6 +8,7 @@ import com.hughbechainez.numberchangedetector.scanner.CornerNumberTransitionDete
 import com.hughbechainez.numberchangedetector.scanner.CoreActivityEvent
 import com.hughbechainez.numberchangedetector.scanner.DetectionProgress
 import com.hughbechainez.numberchangedetector.scanner.DigitEvidence
+import com.hughbechainez.numberchangedetector.scanner.DigitRecognitionStatus
 import com.hughbechainez.numberchangedetector.scanner.ScanProfile as DetectorScanProfile
 import com.hughbechainez.numberchangedetector.scanner.ScanWindow as DetectorScanWindow
 import com.hughbechainez.numberchangedetector.scanner.StatePoint
@@ -42,8 +43,27 @@ internal data class CanonicalScanBridgeResult(
     val strategyFallbackUsed: Boolean,
     val strategyFallbackReason: String?,
     val transitionSummaries: List<ScanTransitionSummary>,
-    val ptsIndex: PtsIndex? = null
+    val ptsIndex: PtsIndex? = null,
+    val noResultReason: NoResultReason? = null
 )
+
+internal enum class NoResultReason(val message: String) {
+    UNREADABLE_COUNTER("No numbers were readable. Check that the scan area contains the counter."),
+    READ_ERRORS("Some frames could not be read and no numbers were found. Check playback and retry."),
+    NO_CHANGE("No transition candidates were detected"),
+    UNCONFIRMED("No counter changes could be confirmed. Check the scan area or try a shorter interval.")
+}
+
+// Use the actual OCR observations. A gap filled by despiking is not a readable checkpoint.
+internal fun noResultReason(checkpoints: List<StatePoint>, candidates: Int): NoResultReason {
+    if (candidates > 0) return NoResultReason.UNCONFIRMED
+    if (checkpoints.any { it.evidence?.parsedNumber != null }) return NoResultReason.NO_CHANGE
+    if (checkpoints.isNotEmpty() && checkpoints.all {
+            val status = it.evidence?.status
+            status == DigitRecognitionStatus.NO_TEXT || status == DigitRecognitionStatus.NO_VALID_INTEGER
+        }) return NoResultReason.UNREADABLE_COUNTER
+    return NoResultReason.READ_ERRORS
+}
 
 internal data class CanonicalScanProgress(
     val state: CompilationPipelineState,
@@ -207,7 +227,8 @@ internal fun mapCanonicalResult(result: TransitionDetectionResult): CanonicalSca
         strategyFallbackUsed = strategyFallbackReason != null,
         strategyFallbackReason = strategyFallbackReason,
         transitionSummaries = summaries,
-        ptsIndex = result.ptsIndex
+        ptsIndex = result.ptsIndex,
+        noResultReason = if (timestamps.isEmpty()) noResultReason(result.checkpoints, candidateCount) else null
     )
 }
 
@@ -252,6 +273,7 @@ internal fun canonicalReportJson(
     put("coarseSampleCount", result.metrics.checkpointCount)
     put("acceptedTransitions", result.transitions.size)
     put("rejectedCandidates", rejected)
+    plan.noResultReason?.let { put("noResultReason", it.name) }
     put("fallbackUsed", plan.strategyFallbackUsed)
     put("failureReason", plan.strategyFallbackReason ?: JSONObject.NULL)
     put("ocrCallCount", result.metrics.ocrInferenceCount)

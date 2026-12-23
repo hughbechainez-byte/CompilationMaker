@@ -32,8 +32,7 @@ internal class Media3CompilationExporter(context: Context) {
         sourceUri: Uri,
         segments: List<SegmentWindow>,
         output: File,
-        streamCopy: Boolean = false,
-        hybrid: Boolean = false,
+        route: ExportRoute = ExportRoute.Exact,
         directVideo: Boolean = false,
         scope: String = "composition",
         telemetry: (org.json.JSONObject) -> Unit = {},
@@ -48,13 +47,18 @@ internal class Media3CompilationExporter(context: Context) {
             throw IllegalStateException("Unable to replace existing output ${output.absolutePath}")
         }
 
-        val mode=if(hybrid) "hybrid" else if(streamCopy) "stream_copy" else "exact"
+        val mode = route.requestedMode
+        val streamCopy = route == ExportRoute.StreamCopy
+        val hybrid = route == ExportRoute.HybridTrim || route == ExportRoute.HybridExact
         val started=android.os.SystemClock.elapsedRealtime()
+        fun routeDetails() = org.json.JSONObject().put("directVideo", directVideo).apply {
+            route.reason?.let { put("routeReason", it) }
+            if (hybrid) put("trimOptimizationEnabled", route == ExportRoute.HybridTrim)
+        }
         fun event(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
             runCatching { telemetry(extra.put("mode",mode).put("event",kind).put("elapsedMs",android.os.SystemClock.elapsedRealtime()-started)) }
         }
-        event("started", org.json.JSONObject().put("requestedMode", mode).put("scope", scope)
-            .put("directVideo", directVideo))
+        event("started", routeDetails().put("requestedMode", mode).put("scope", scope))
         val completed = org.json.JSONObject()
         suspendCancellableCoroutine { continuation ->
             val handler = Handler(Looper.getMainLooper())
@@ -116,7 +120,7 @@ internal class Media3CompilationExporter(context: Context) {
                         .build()
                     val pipeline = if (directVideo && android.os.Build.VERSION.SDK_INT >= 31) {
                         check(!hybrid && !streamCopy)
-                        DirectVideoPipeline(DirectFrameLedger(segments))
+                        DirectVideoPipeline(DirectFrameLedger(segments), fastExport = route == ExportRoute.FastExact)
                     } else null
                     val listener = object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -125,7 +129,7 @@ internal class Media3CompilationExporter(context: Context) {
                             if (!continuation.isActive) return
                             try {
                                 if (android.os.Build.VERSION.SDK_INT >= 31) pipeline?.verify(exportResult.videoFrameCount)
-                                val details=org.json.JSONObject().put("directVideo", pipeline != null)
+                                val details = routeDetails().put("directVideo", pipeline != null)
                                 // Read available public Media3 fields across library versions; absent fields remain absent.
                                 for(name in listOf("durationMs","fileSizeBytes","videoFrameCount","averageVideoBitrate","averageAudioBitrate","videoEncoderName","audioEncoderName","videoMimeType","audioMimeType","videoConversionProcess","audioConversionProcess","optimizationResult","width","height","channelCount","sampleRate")) runCatching {
                                     val value=exportResult.javaClass.getField(name).get(exportResult)
@@ -160,7 +164,8 @@ internal class Media3CompilationExporter(context: Context) {
                         .setAudioMimeType(MimeTypes.AUDIO_AAC)
                         .setVideoMimeType(MimeTypes.VIDEO_H264)
                         .addListener(listener)
-                    if(hybrid) {
+                    // Keep the same single-item start and audio policy for both Hybrid routes.
+                    if (route == ExportRoute.HybridTrim) {
                         val method=builder.javaClass.methods.firstOrNull { it.name=="experimentalSetTrimOptimizationEnabled" && it.parameterTypes.size==1 } ?: error("Media3 trim optimization unavailable")
                         method.invoke(builder,true)
                     }

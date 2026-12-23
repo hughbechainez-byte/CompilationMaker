@@ -7,6 +7,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RefinementScheduleTest {
+    @Test fun deferredFillRetainsTheExactOrderedPrefixAndSupportsBackwardProbes() = runBlocking {
+        val scheduled = (0..24).filterNot { it == 5 || it == 16 }
+        val cursor = ForwardFillCursor(scheduled)
+        val reads = mutableListOf<Int>()
+        for (index in listOf(13, 9, 11, 10, 12, 14)) {
+            cursor.through(index) { reads.add(it) }
+            assertTrue(index in reads)
+        }
+        assertEquals(scheduled.filter { it <= 14 }, reads)
+        assertEquals(9, cursor.remaining)
+        assertEquals(24, cursor.lastPending)
+        // A missing frame or an OCR retry drains the remainder exactly once.
+        repeat(2) { cursor.through(Int.MAX_VALUE) { reads.add(it) } }
+        assertEquals(scheduled, reads)
+        assertEquals(0, cursor.remaining)
+        assertEquals(null, cursor.lastPending)
+    }
+
     @Test
     fun binaryStopRuleUsesFrameAndTimeGuardTogether() {
         assertFalse(refinementBinaryShouldContinue(5, 5, (0..20).map { it * 100L }))

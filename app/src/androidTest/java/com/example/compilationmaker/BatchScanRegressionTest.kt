@@ -428,7 +428,7 @@ class BatchScanRegressionTest {
             inst.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
             var sawPip = false
             val percentages = mutableListOf<Int>()
-            while (queue.result(plan.items.last().id) == null && SystemClock.elapsedRealtime() < deadline) {
+            while (plan.items.any { queue.result(it.id) == null } && SystemClock.elapsedRealtime() < deadline) {
                 scenario.onActivity {
                     if (it.isInPictureInPictureMode) {
                         sawPip = true
@@ -439,6 +439,14 @@ class BatchScanRegressionTest {
             }
             assertEquals(listOf(BatchOutcome.FAILED,BatchOutcome.NO_MATCHES,BatchOutcome.SAVED),
                 plan.items.map { queue.result(it.id)?.outcome })
+            assertEquals(NoResultReason.UNREADABLE_COUNTER.message, queue.result(plan.items[1].id)?.detail)
+            assertTrue(requireNotNull(queue.result(plan.items[1].id)).checkScanArea)
+            val reports = File(ctx.filesDir, "benchmarks")
+            val missingReport = reports.listFiles().orEmpty().single { it.name.endsWith("-${plan.items.first().id}.json") }
+            val reason = JSONObject(missingReport.readText())
+            assertEquals("source_open", reason.getString("terminalStage"))
+            assertTrue(reason.getInt("sourceOpenAttempts") in 1..2)
+            assertFalse(reason.toString().contains(missing.toString()))
             assertTrue(File(plan.items.last().path).length() > 0)
             val history = LocalPerformanceHistory(ctx).snapshot()
             val runIds = plan.items.map { it.id.toString() }.toSet()

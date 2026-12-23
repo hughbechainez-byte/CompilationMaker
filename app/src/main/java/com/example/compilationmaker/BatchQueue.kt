@@ -42,7 +42,7 @@ internal data class BatchPlan(val id: String, val items: List<BatchItem>, val ar
 }
 
 internal enum class BatchOutcome { SAVED, NO_MATCHES, FAILED, CANCELLED }
-internal data class BatchResult(val outcome: BatchOutcome, val detail: String)
+internal data class BatchResult(val outcome: BatchOutcome, val detail: String, val checkScanArea: Boolean = false)
 internal data class ItemProgress(val percent: Int, val result: BatchResult? = null)
 internal data class LiveBatchItem(val id: UUID, val percent: Int, val phase: String)
 internal fun encodeLiveBatchItems(items: List<LiveBatchItem>): String = JSONArray().apply {
@@ -155,11 +155,12 @@ internal class BatchQueue(context: Context) {
 
     fun result(id: UUID): BatchResult? = prefs.getString("result:$id",null)?.let {
         val j = JSONObject(it)
-        BatchResult(BatchOutcome.valueOf(j.getString("outcome")), j.optString("detail"))
+        BatchResult(BatchOutcome.valueOf(j.getString("outcome")), j.optString("detail"), j.optBoolean("checkScanArea"))
     }
 
     fun finish(id: UUID, result: BatchResult) {
-        val value = JSONObject().put("outcome",result.outcome.name).put("detail",result.detail).toString()
+        val value = JSONObject().put("outcome",result.outcome.name).put("detail",result.detail)
+            .put("checkScanArea", result.checkScanArea).toString()
         check(prefs.edit().putString("result:$id",value).commit()) { "Could not save the video result" }
     }
 
@@ -167,7 +168,9 @@ internal class BatchQueue(context: Context) {
         !data.getString(CompilationWorker.KEY_OUTPUT_PATH).isNullOrEmpty() ->
             BatchResult(BatchOutcome.SAVED,data.getString(CompletionAutomation.KEY_COMPLETION_STATUS) ?: "Ready to open or save")
         data.getBoolean(CompilationWorker.KEY_NO_TRANSITIONS_DETECTED,false) ->
-            BatchResult(BatchOutcome.NO_MATCHES,"No matching transitions")
+            BatchResult(BatchOutcome.NO_MATCHES,
+                data.getString(CompilationWorker.KEY_ERROR_MESSAGE) ?: "No matching transitions",
+                data.getBoolean(CompilationWorker.KEY_CHECK_SCAN_AREA, false))
         else -> BatchResult(BatchOutcome.FAILED,data.getString(CompilationWorker.KEY_ERROR_MESSAGE) ?: "Compilation failed")
     }
 

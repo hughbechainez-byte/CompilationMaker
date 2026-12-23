@@ -923,7 +923,7 @@ class MainActivity : AppCompatActivity() {
             val result = batchQueue.result(item.id)
             val status = when (result?.outcome) {
                 BatchOutcome.SAVED -> "Ready"
-                BatchOutcome.NO_MATCHES -> "No matches"
+                BatchOutcome.NO_MATCHES -> if (result.checkScanArea) "Check scan area" else "No matches"
                 BatchOutcome.FAILED -> "Failed"
                 BatchOutcome.CANCELLED -> "Cancelled"
                 null -> "In queue"
@@ -990,9 +990,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateExportModeSummary() {
         binding.exportModeSummary.text = when {
-            binding.hybridExportSwitch.isChecked -> "Selected: Hybrid trim (experimental). May fall back to standard export."
-            binding.fastExportSwitch.isChecked -> "Selected: Fast stream copy. Cut points may be approximate."
-            else -> "Selected: Standard export."
+            binding.hybridExportSwitch.isChecked -> "Hybrid trim can switch to standard encoding for incompatible cuts."
+            binding.fastExportSwitch.isChecked -> "Fast Export copies compatible video or re-encodes it when needed. Copied cuts may be approximate."
+            else -> "Standard export selected."
         }
     }
     private data class SelectedTimingMedia(

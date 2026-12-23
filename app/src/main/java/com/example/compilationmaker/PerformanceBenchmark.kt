@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import com.hughbechainez.numberchangedetector.scanner.ScanSourceException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -165,6 +166,7 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
             val report=JSONObject(File(path).readText())
             for(key in listOf("metrics","warnings","wallClockScanMs","ocrCallCount","coarseSampleCount","acceptedTransitions","rejectedCandidates","fallbackUsed","videoDurationMs","effectiveProfileLabel","decodedFrameCount","reusedRoiCount","requestedCheckpointIntervalMs","effectiveCheckpointIntervalMs","scannerVersion")) if(report.has(key)) data.put(if(key=="metrics") "scannerMetrics" else key,report.get(key))
             report.optJSONObject("metrics")?.optJSONObject("diagnostics")?.let { data.put("scannerDiagnostics", it) }
+            if (report.has("noResultReason")) data.put("noResultReason", report.getString("noResultReason"))
         }
         snapshot("scanFinished")
     }
@@ -209,6 +211,10 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
         stopReasonCode: Int? = null
     ) = safely {
         data.put("outcome",outcome).put("terminalStage",stage).put("errorType",error?.javaClass?.simpleName)
+        if (error is ScanSourceException) {
+            data.put("sourceOpenIssue", error.issue.name).put("sourceOpenAttempts", error.attempts)
+                .put("sourceOpenCause", error.cause?.javaClass?.simpleName)
+        }
         if (outcome == "cancelled") {
             data.put("cancellationOrigin", cancellationOriginForStopReason(stopReasonCode))
                 .put("cancellationScope", "job")
