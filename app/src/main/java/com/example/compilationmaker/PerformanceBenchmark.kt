@@ -218,6 +218,8 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     private fun saveLocalHistory() {
         // Confirmed, verified output only: preview/provisional, cancellation, and failure don't rank.
         if (!success || data.optString("outcome") != "SUCCEEDED" || data.optString("terminalStage") != "completed") return
+        // Retain this run in the raw benchmark without ranking a file copy as an encode.
+        if (data.optJSONObject("finalExport")?.optString("actualVideoMethod") == "verified_reuse") return
         val verifiedDuration = verifiedOutputDurationForHistory ?: return
         val scan = data.optLong("scanAndRefineMs")
         val export = data.optLong("exportMs")

@@ -50,8 +50,12 @@ class MediaRetrieverFrameSampler(
         val sourceHeight = if (portraitRotation) metadata.encodedWidth else metadata.encodedHeight
         val width = targetWidthPx.coerceAtLeast(64)
         val height = max(1, (sourceHeight.toFloat() * width / sourceWidth).toInt())
-        val tryCodec = indexed && exactPresentationTime && !codecDisabled &&
-            useCodecForExactFrame(previousExactMs, safeTimeMs)
+        val syncOnly = longScanWidth == width && !exactPresentationTime && keyframeOnly &&
+            safeTimeMs > 0L && checkpointMisses < MAX_FILTERED_MISSES
+        val filtered = syncOnly || (exactPresentationTime && longScanWidth == width &&
+            sparsePass && sparseMisses < MAX_FILTERED_MISSES)
+        val tryCodec = indexed && !codecDisabled &&
+            (filtered || (exactPresentationTime && useCodecForExactFrame(previousExactMs, safeTimeMs)))
         if (tryCodec) {
             var decoder = codecSampler
             try {
@@ -59,12 +63,19 @@ class MediaRetrieverFrameSampler(
                     decoder = PersistentCodecSampler(appContext, sourceUri).also { codecSampler = it }
                     decoder.bindDecodeRoi(decodeRoi ?: ScanWindow(0f, 0f, 1f, 1f), metadata.rotationDegrees)
                 }
-                val decoded = decoder.frame(safeTimeMs, width, metadata.rotationDegrees)
+                val decoded = decoder.frame(safeTimeMs, width, metadata.rotationDegrees, syncOnly, filtered)
                 addCodecDiagnostics(decoder.drainDiagnosticMetrics())
                 if (decoded != null) {
                     consecutiveCodecHardFailures = 0
-                    previousExactMs = safeTimeMs
+                    if (filtered) {
+                        if (syncOnly) checkpointMisses = 0 else sparseMisses = 0
+                        addCodecDiagnostic(if (syncOnly) "filteredCheckpoints" else "filteredExactFrames")
+                    }
+                    if (exactPresentationTime) previousExactMs = safeTimeMs
                     return@withContext decoded
+                }
+                if (filtered) {
+                    if (syncOnly) checkpointMisses++ else sparseMisses++
                 }
             } catch (cancelled: CancellationException) {
                 decoder?.let { addCodecDiagnostics(it.drainDiagnosticMetrics()) }
@@ -110,6 +121,20 @@ class MediaRetrieverFrameSampler(
     }
 
     private var indexed = false
+    private var longScanWidth: Int? = null
+    private var checkpointMisses = 0
+    private var sparseMisses = 0
+    private var sparsePass = false
+    internal fun restrictFilteredRefinement(bracket: TransitionBracket) {
+        sparsePass = sparsePass && bracket.supportsFilteredRefinement()
+    }
+
+    internal fun enableLongScanReuse(width: Int) {
+        if (!indexed || metadata.durationMs < 30 * 60_000L || Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return
+        val crop = CodecCrop(0, 0, metadata.encodedWidth, metadata.encodedHeight)
+        val plan = CodecFramePlanner.plan(crop, width, metadata.rotationDegrees, decodeRoi) ?: return
+        if (plan.nativeRoiForFiltering() != null) longScanWidth = width
+    }
     private var previousExactMs: Long? = null
     private var codecSampler: PersistentCodecSampler? = null
     private var codecDisabled = false
@@ -138,6 +163,7 @@ class MediaRetrieverFrameSampler(
     }
 
     override fun presentationTimesBetween(startMs: Long, endMs: Long): List<Long> {
+        sparsePass = false
         if (scanBuildsPtsIndex() && indexed) {
             val index = currentPtsIndex()
             if (index?.complete == true && endMs <= (index.stamps.lastOrNull()?.ptsMs ?: Long.MIN_VALUE)) {
@@ -162,13 +188,18 @@ class MediaRetrieverFrameSampler(
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val result = ArrayList<Long>()
             var inspected = 0
+            var wholeMilliseconds = true
             while (inspected < MAX_REFINEMENT_SAMPLES) {
                 val sampleUs = extractor.sampleTime
                 if (sampleUs < 0L || sampleUs > endUs) break
-                if (sampleUs >= startUs) result += sampleUs / 1_000L
+                if (sampleUs >= startUs) {
+                    if (sampleUs % 1_000L != 0L) wholeMilliseconds = false
+                    result += sampleUs / 1_000L
+                }
                 inspected++
                 if (!extractor.advance()) break
             }
+            sparsePass = longScanWidth != null && sparseCodecBracket(result, wholeMilliseconds)
             result.distinct().also { enumeratedPresentationTimesMs.addAll(it) }
         } finally {
             if (persistentExtractor !== extractor) extractor.release()
@@ -186,5 +217,6 @@ class MediaRetrieverFrameSampler(
     private companion object {
         const val MAX_REFINEMENT_SAMPLES = 200_000
         const val MAX_CODEC_HARD_FAILURES = 3
+        const val MAX_FILTERED_MISSES = 3
     }
 }

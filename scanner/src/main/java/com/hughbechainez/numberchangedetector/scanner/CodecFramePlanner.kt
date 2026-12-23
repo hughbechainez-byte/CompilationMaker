@@ -31,6 +31,18 @@ internal data class CodecFramePlan(
     val outputWidth: Int get() = right - left
     val outputHeight: Int get() = bottom - top
 
+    // Scale the native ROI with Android's filtered bitmap resize. Only integral
+    // ratios preserve the full frame's crop boundaries and sampling grid.
+    fun nativeRoiForFiltering(): CodecFramePlan? {
+        val factor = uprightWidth / scaledWidth
+        if (factor < 2 || factor * scaledWidth != uprightWidth || factor * scaledHeight != uprightHeight) return null
+        if (outputWidth.toLong() * outputHeight * factor * factor > 262_144L) return null
+        return copy(
+            scaledWidth = uprightWidth, scaledHeight = uprightHeight,
+            left = left * factor, top = top * factor, right = right * factor, bottom = bottom * factor
+        )
+    }
+
     fun codedPixel(outputX: Int, outputY: Int): CodecPixel {
         val uprightX = ((left + outputX).toLong() * uprightWidth / scaledWidth).toInt()
         val uprightY = ((top + outputY).toLong() * uprightHeight / scaledHeight).toInt()
@@ -94,8 +106,10 @@ internal object CodecFramePlanner {
     ): Boolean = primed && !dirty && !inputEos && targetUs > lastEmittedPtsUs &&
         targetUs - lastEmittedPtsUs <= MAX_FORWARD_REUSE_US
 
-    fun ptsMatches(presentationTimeUs: Long, targetUs: Long): Boolean =
-        if (presentationTimeUs >= targetUs) {
+    fun ptsMatches(presentationTimeUs: Long, targetUs: Long, requireExact: Boolean = false): Boolean =
+        if (requireExact) {
+            presentationTimeUs == targetUs
+        } else if (presentationTimeUs >= targetUs) {
             presentationTimeUs - targetUs <= PTS_TOLERANCE_US
         } else {
             targetUs - presentationTimeUs <= PTS_TOLERANCE_US
@@ -181,3 +195,14 @@ internal fun useCodecForExactFrame(previousExactMs: Long?, timeMs: Long): Boolea
     val gap = timeMs - previous
     return gap in 1L..200L
 }
+
+internal fun sparseCodecBracket(timesMs: List<Long>, wholeMilliseconds: Boolean): Boolean {
+    if (!wholeMilliseconds || timesMs.size !in 3..512) return false
+    val presentationOrder = timesMs.sorted()
+    return (1 until presentationOrder.size).all { presentationOrder[it] - presentationOrder[it - 1] > 200L }
+}
+
+// A resize can lose a narrow digit in a multi-digit overlay. Keep the original
+// exact-frame reader for ambiguous starts, jumps and multi-digit transitions.
+internal fun TransitionBracket.supportsFilteredRefinement(): Boolean =
+    fromNumber != null && fromNumber in 0..8 && toNumber == fromNumber + 1

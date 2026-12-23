@@ -52,9 +52,11 @@ internal class PersistentCodecSampler(context: Context, uri: Uri) : AutoCloseabl
 
     internal fun drainDiagnosticMetrics(): Map<String, Long> = diagnosticMetrics.toMap().also { diagnosticMetrics.clear() }
 
-    suspend fun frame(ms: Long, targetWidthPx: Int, rotationDegrees: Int): FrameSample? {
+    suspend fun frame(
+        ms: Long, targetWidthPx: Int, rotationDegrees: Int, syncOnly: Boolean = false, filtered: Boolean = false
+    ): FrameSample? {
         val targetUs = ms * 1_000L
-        val canForward = CodecFramePlanner.shouldForwardReuse(
+        val canForward = !syncOnly && CodecFramePlanner.shouldForwardReuse(
             primed = primed,
             dirty = dirty,
             inputEos = inputEos,
@@ -69,6 +71,13 @@ internal class PersistentCodecSampler(context: Context, uri: Uri) : AutoCloseabl
             dirty = false
             lastEmittedPtsUs = Long.MIN_VALUE
             increment("codecSeekFlushes")
+            if (syncOnly && (extractor.sampleTime != targetUs ||
+                extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC == 0)
+            ) {
+                dirty = true
+                increment("codecUnalignedCheckpoints")
+                return null
+            }
         } else {
             increment("codecForwardReuses")
         }
@@ -103,7 +112,9 @@ internal class PersistentCodecSampler(context: Context, uri: Uri) : AutoCloseabl
             if (outputIndex >= 0) {
                 lastEmittedPtsUs = info.presentationTimeUs
                 try {
-                    if (info.size > 0 && CodecFramePlanner.ptsMatches(info.presentationTimeUs, targetUs)) {
+                    if (info.size > 0 &&
+                        CodecFramePlanner.ptsMatches(info.presentationTimeUs, targetUs, requireExact = filtered)
+                    ) {
                         val image = codec.getOutputImage(outputIndex)
                         if (image == null) {
                             increment("codecPtsMisses")
@@ -134,19 +145,25 @@ internal class PersistentCodecSampler(context: Context, uri: Uri) : AutoCloseabl
                                 )
                             }
                             val buffers = planes.map { it.buffer.duplicate() }
-                            val pixels = CodecFramePlanner.convertToArgb(plan, layouts) { planeIndex, offset ->
+                            val inputPlan = if (filtered) plan.nativeRoiForFiltering() ?: return null else plan
+                            val pixels = CodecFramePlanner.convertToArgb(inputPlan, layouts) { planeIndex, offset ->
                                 buffers[planeIndex].get(offset).toInt() and 0xff
                             } ?: run {
                                 increment("codecPtsMisses")
                                 return null
                             }
                             increment("codecRoiPixels", pixels.size.toLong())
-                            val bitmap = Bitmap.createBitmap(
+                            val raw = Bitmap.createBitmap(
                                 pixels,
-                                plan.outputWidth,
-                                plan.outputHeight,
+                                inputPlan.outputWidth,
+                                inputPlan.outputHeight,
                                 Bitmap.Config.ARGB_8888
                             )
+                            val bitmap = if (!filtered) raw else try {
+                                Bitmap.createScaledBitmap(raw, plan.outputWidth, plan.outputHeight, true)
+                            } finally {
+                                raw.recycle()
+                            }
                             return FrameSample(
                                 requestedTimeMs = ms,
                                 presentationTimeMs = info.presentationTimeUs / 1_000L,

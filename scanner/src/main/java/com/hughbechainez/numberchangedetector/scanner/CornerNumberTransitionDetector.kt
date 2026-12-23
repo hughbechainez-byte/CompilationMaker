@@ -71,10 +71,15 @@ class CornerNumberTransitionDetector(
         val reusePixels = request.profile == ScanProfile.FAST_REUSE || turbo45
         val roi = request.roi.normalized()
 
-        fun newBoundSampler(uri: android.net.Uri): FrameSampler = samplerFactory(uri).also {
-            if (request.indexedRefinement) it.enableIndexedRefinement()
-            it.bindDecodeRoi(roi)
+        fun configureSampler(sampler: FrameSampler) {
+            if (request.indexedRefinement) sampler.enableIndexedRefinement()
+            sampler.bindDecodeRoi(roi)
+            if (request.profile == ScanProfile.FAST_REUSE && request.maxParallelRefinements > 1) {
+                (sampler as? MediaRetrieverFrameSampler)?.enableLongScanReuse(request.targetFrameWidthPx)
+            }
         }
+
+        fun newBoundSampler(uri: android.net.Uri): FrameSampler = samplerFactory(uri).also(::configureSampler)
 
         suspend fun emitCore(event: CoreActivityEvent) {
             try {
@@ -86,13 +91,13 @@ class CornerNumberTransitionDetector(
             }
         }
 
-        samplerFactory(request.sourceUri).also { if (request.indexedRefinement) it.enableIndexedRefinement() }.use { sampler ->
+        samplerFactory(request.sourceUri).use { sampler ->
             recognizerFactory().use { recognizer ->
                 val metadata = sampler.metadata
                 require(metadata.durationMs > 0L) { "Video duration is unavailable" }
                 require(metadata.encodedWidth > 0 && metadata.encodedHeight > 0) { "Video dimensions are unavailable" }
                 require(metadata.rotationDegrees in setOf(0, 90, 180, 270)) { "Unsupported rotation" }
-                sampler.bindDecodeRoi(roi)
+                configureSampler(sampler)
 
                 val primaryLane = RecognitionLane(
                     sampler = sampler,
@@ -796,6 +801,7 @@ class CornerNumberTransitionDetector(
         }
         var sampleTimes = sampler.presentationTimesBetween(bracket.startMs, enumerationEndMs)
             .also {
+                (sampler as? MediaRetrieverFrameSampler)?.restrictFilteredRefinement(bracket)
                 (sampler as? MediaRetrieverFrameSampler)
                     ?.consumeCodecDiagnosticMetrics()
                     ?.forEach { (key, value) -> countMetric(key, value) }

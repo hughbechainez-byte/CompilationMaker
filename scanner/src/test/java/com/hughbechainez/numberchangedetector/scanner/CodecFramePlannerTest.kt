@@ -10,6 +10,36 @@ import kotlin.math.ceil
 import kotlin.math.floor
 
 class RoiRotationTest {
+    @Test fun onlySingleDigitSequentialTransitionsMayUseFilteredRefinement() {
+        assertTrue(TransitionBracket(0, 30_000, 8, 9).supportsFilteredRefinement())
+        assertFalse(TransitionBracket(0, 30_000, 9, 10).supportsFilteredRefinement())
+        assertFalse(TransitionBracket(0, 30_000, 10, 11).supportsFilteredRefinement())
+        assertFalse(TransitionBracket(0, 30_000, null, 1).supportsFilteredRefinement())
+        assertFalse(TransitionBracket(0, 30_000, 3, 5).supportsFilteredRefinement())
+    }
+
+    @Test fun nativeFilterCropKeepsTheScaledGridAndBoundsAllocation() {
+        val plan = requireNotNull(CodecFramePlanner.plan(
+            CodecCrop(0, 0, 1280, 720), 320, 0, ScanWindow(0f, .8f, .1f, .2f)
+        ))
+        val native = requireNotNull(plan.nativeRoiForFiltering())
+        assertEquals(128, native.outputWidth)
+        assertEquals(144, native.outputHeight)
+        assertEquals(plan.top * 4, native.top)
+        assertEquals(plan.bottom * 4, native.bottom)
+        assertNull(plan.copy(uprightWidth = 1281).nativeRoiForFiltering())
+        assertNull(plan.copy(uprightHeight = 721).nativeRoiForFiltering())
+        assertNull(plan.copy(top = 0, right = 320).nativeRoiForFiltering())
+    }
+
+    @Test fun sparseBracketsRequireDistinctWholePresentationTimesEvenWithReordering() {
+        assertTrue(sparseCodecBracket(listOf(0L, 1500L, 500L, 1000L), true))
+        assertFalse(sparseCodecBracket(listOf(0L, 500L, 1000L), false))
+        assertFalse(sparseCodecBracket(listOf(0L, 1000L, 500L, 500L), true))
+        assertFalse(sparseCodecBracket(listOf(0L, 500L, 700L), true))
+        assertFalse(sparseCodecBracket(listOf(0L, 500L), true))
+    }
+
     @Test
     fun roiMatchesUprightScaledCropAndMapsCornerPixelsForEveryRotation() {
         val crop = CodecCrop(left = 0, top = 0, right = 1_280, bottom = 720)
@@ -94,6 +124,9 @@ class PtsMatchTest {
         assertFalse(CodecFramePlanner.ptsMatches(target - 1_000L, target))
         assertFalse(CodecFramePlanner.ptsMatches(target + 1_000L, target))
         assertFalse(CodecFramePlanner.ptsMatches(target + 33_000L, target))
+        assertTrue(CodecFramePlanner.ptsMatches(target, target, requireExact = true))
+        assertFalse(CodecFramePlanner.ptsMatches(target - 1L, target, requireExact = true))
+        assertFalse(CodecFramePlanner.ptsMatches(target + 1L, target, requireExact = true))
     }
 }
 

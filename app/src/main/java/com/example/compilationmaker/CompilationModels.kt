@@ -281,6 +281,37 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { exportTelemetry(org.json.JSONObject().put("mode","stream_copy").put("event","fallback").put("errorType",failure.javaClass.simpleName)); progress("Stream copy unavailable; falling back to exact export",57) }
         }
+        val reuse = if (!fastExport && !hybridExport && format == ExportFormat.Mp4 &&
+            exactSegments.size > 1 && expectedDurationMs >= 120_000L
+        ) {
+            val key = buildString {
+                append(quality.name).append('/').append(format.name).append('/').append(transitionStyle.name)
+                for (segment in exactSegments) append('/').append(segment.startMs).append('-').append(segment.endMs)
+            }
+            VerifiedExportReuse.prepare(context, sourceUri, key)
+        } else null
+        if (reuse != null && reuse.tryCopy(output)) {
+            val copy = try {
+                verifyCompilationOutput(output).also {
+                    check(kotlin.math.abs(it.durationMs - expectedDurationMs) <= 2_000L)
+                    check(reuse.record(it))
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                output.delete()
+                throw cancelled
+            } catch (_: Exception) {
+                output.delete()
+                null
+            }
+            if (copy != null) {
+                recordVerified(
+                    org.json.JSONObject().put("mode", "exact").put("actualVideoMethod", "verified_reuse"),
+                    ExportTelemetry.ClipCounts()
+                )
+                progress("Verified previous compilation for these exact clips", 94)
+                return@withContext copy
+            }
+        }
         val exactDetails = Media3CompilationExporter(context).export(sourceUri, exactSegments, output, telemetry=exportTelemetry) { message, percent ->
             progress(message, percent)
         }
@@ -290,6 +321,7 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
         check(durationDeltaMs <= 2_000L) {
             "Export duration ${verified.durationMs}ms differs from exact clip plan ${expectedDurationMs}ms by ${durationDeltaMs}ms"
         }
+        reuse?.record(verified)
         recordVerified(exactDetails, ExportTelemetry.directCounts(exactDetails, exactSegments.size))
         progress("Compilation ready to save", 94)
         verified
