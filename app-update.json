@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.88",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.88",
+  "version": "v0.17.89",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.89",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.88/CompilationMaker-v0.17.88.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.89/CompilationMaker-v0.17.89.apk"
   },
-  "notes": "Performance test build. Faster first-time Standard MP4 exports on Android 12 and later. For supported, unrotated SDR H.264 videos, the app sends decoded frames directly to the encoder. This applies to instant cuts with at least two clips totaling two minutes or more. The app checks frame timing, frame count and color settings and retries with standard video processing if needed. Scan settings, clip boundaries and audio handling stay the same.",
+  "notes": "Faster indexed Fast 30s scans and Fast Export for compatible instant-cut MP4s on Android 12 and later. When video needs re-encoding, Fast Export can use a direct path that checks frame timing, count and color. Some standard-definition files will be larger to preserve detail. Batches can scan ahead while one video exports. Hybrid skips repeated incompatible trims. Clearer messages distinguish unreadable counters, missing videos and scans with no changes. Benchmark logs now show batch throughput, saved frame reads and export decisions.",
   "updates": [
+    {
+      "version": "v0.17.89",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.89",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.89/CompilationMaker-v0.17.89.apk",
+      "notes": "Faster indexed Fast 30s scans and Fast Export for compatible instant-cut MP4s on Android 12 and later. When video needs re-encoding, Fast Export can use a direct path that checks frame timing, count and color. Some standard-definition files will be larger to preserve detail. Batches can scan ahead while one video exports. Hybrid skips repeated incompatible trims. Clearer messages distinguish unreadable counters, missing videos and scans with no changes. Benchmark logs now show batch throughput, saved frame reads and export decisions."
+    },
     {
       "version": "v0.17.88",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.88",
