@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.89",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.89",
+  "version": "v0.17.90",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.90",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.89/CompilationMaker-v0.17.89.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.90/CompilationMaker-v0.17.90.apk"
   },
-  "notes": "Faster indexed Fast 30s scans and Fast Export for compatible instant-cut MP4s on Android 12 and later. When video needs re-encoding, Fast Export can use a direct path that checks frame timing, count and color. Some standard-definition files will be larger to preserve detail. Batches can scan ahead while one video exports. Hybrid skips repeated incompatible trims. Clearer messages distinguish unreadable counters, missing videos and scans with no changes. Benchmark logs now show batch throughput, saved frame reads and export decisions.",
+  "notes": "Fast 30s ROI reuse avoids unnecessary frame reads during single-lane refinement. If every counter reading is blank or unreadable, the scanner checks up to six higher-resolution samples before deciding whether to retry. Fast Export can copy compatible H.264 video when every cut lands exactly on a keyframe. Other cuts use the exact renderer. Benchmarks now break down OCR work, scan and export overlap, queue delays and interrupted jobs.",
   "updates": [
+    {
+      "version": "v0.17.90",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.90",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.90/CompilationMaker-v0.17.90.apk",
+      "notes": "Fast 30s ROI reuse avoids unnecessary frame reads during single-lane refinement. If every counter reading is blank or unreadable, the scanner checks up to six higher-resolution samples before deciding whether to retry. Fast Export can copy compatible H.264 video when every cut lands exactly on a keyframe. Other cuts use the exact renderer. Benchmarks now break down OCR work, scan and export overlap, queue delays and interrupted jobs."
+    },
     {
       "version": "v0.17.89",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.89",
