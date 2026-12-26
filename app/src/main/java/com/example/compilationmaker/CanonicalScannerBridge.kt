@@ -76,6 +76,10 @@ internal data class CanonicalScanProgress(
  * The scanner owns rotation normalization, so the ROI supplied here is display-upright.
  */
 internal class CanonicalScannerBridge(private val context: Context, private val refinementLimit: Int? = null, private val indexedRefinement: Boolean = false) {
+    // Only a worker with a verified source identity may opt into cross-job reuse.
+    // Direct scanner calls and regression fixtures always measure a fresh run.
+    internal var verifiedScan: VerifiedScanReuse.Ticket? = null
+
     suspend fun scan(
         sourceUri: Uri,
         scanWindow: ScanWindow,
@@ -98,7 +102,11 @@ internal class CanonicalScannerBridge(private val context: Context, private val 
         val effectiveParallelism = canonicalAdaptiveRefinementParallelism(context)
             .coerceAtMost(if (profile == DetectorScanProfile.FAST) 2 else 3)
             .coerceAtMost(refinementLimit ?: Int.MAX_VALUE).coerceAtLeast(1)
-        val result = CornerNumberTransitionDetector(context).detectWithCoreActivity(
+        val cached = if (profile == DetectorScanProfile.FAST_REUSE) verifiedScan?.read() else null
+        if (cached != null) {
+            progress(CompilationPipelineState.BUILDING_CLIP_PLAN, "Reusing confirmed cuts from this unchanged video", 54)
+        }
+        val result = cached ?: CornerNumberTransitionDetector(context).detectWithCoreActivity(
             request = TransitionDetectionRequest(
                 sourceUri = sourceUri,
                 roi = DetectorScanWindow(
@@ -121,6 +129,7 @@ internal class CanonicalScannerBridge(private val context: Context, private val 
             },
             onCoreActivity = { event -> coreActivity(event) }
         )
+        if (cached == null) verifiedScan?.stage(result)
         val plan = mapCanonicalResult(result)
         AppLog.i(
             context,
@@ -261,7 +270,9 @@ internal fun canonicalReportJson(
     put("requestedProfileLabel", canonicalProfileLabel(result.profile))
     put("effectiveProfileLabel", canonicalProfileLabel(effectiveProfile))
     put("scannerMode", ScanMode.StableCheckpoint.name)
-    put("frameProvider", "MediaRetrieverFrameSampler")
+    val reused = result.metrics.diagnosticMetrics["verifiedScanReuse"] == 1L
+    put("reusedScan", reused)
+    put("frameProvider", if (reused) "verified_scan_reuse" else "MediaRetrieverFrameSampler")
     put("frameProviderFallbackReason", JSONObject.NULL)
     put("checkpointIntervalMs", effectiveProfile.checkpointIntervalMs)
     put("requestedCheckpointIntervalMs", result.profile.checkpointIntervalMs)

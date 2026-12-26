@@ -273,9 +273,25 @@ class BatchScanRegressionTest {
         val source = video("Batch_Match.mp4")
         val bridge = CanonicalScannerBridge(ctx)
         var reference: List<Long>? = null
+        val identity = checkNotNull(VerifiedExportReuse.localSource(ctx, source))
+        val cache = VerifiedScanReuse()
+        var reusePolicy: VerifiedScanReuse.Policy? = null
         // Alternate mode order to include both cold and warmed recognition.
         for (mode in listOf("FAST","FAST_REUSE","FAST_REUSE","FAST","FAST_TURBO_45")) {
+            bridge.verifiedScan = if (mode == "FAST_REUSE" && reusePolicy == null) {
+                val duration = android.media.MediaMetadataRetriever().let { r ->
+                    try {
+                        r.setDataSource(ctx, source)
+                        checkNotNull(r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
+                    } finally { r.release() }
+                }
+                val policy = VerifiedScanReuse.Policy(defaultScanArea, duration, 0, BuildConfig.VERSION_CODE)
+                reusePolicy = policy
+                checkNotNull(cache.prepare(identity, policy))
+            } else null
             val scan = bridge.scan(source, defaultScanArea, if (mode == "FAST_TURBO_45") 45_000L else 30_000L,mode,{ _,_,_ -> })
+            bridge.verifiedScan?.commit()
+            bridge.verifiedScan?.let { Log.i("BatchScanQA", "Real scan cache eligibility=${it.recorded}") }
             val report = JSONObject(File(scan.reportPath).readText())
             val marks = scan.transitionSummaries.map { it.actualFramePtsMs }
             assertEquals(listOf(1,2),scan.transitionSummaries.map { it.toNumber })
@@ -291,6 +307,18 @@ class BatchScanRegressionTest {
             }
             Log.i("BatchScanQA", "$mode ms=${metrics.getLong("wallClockMs")} ocr=${metrics.getInt("ocrInferenceCount")} reused=${metrics.getInt("reusedRoiCount")} pts=$marks $diagnosticsText")
         }
+        // A slow checksum or an ambiguous reading can legitimately veto a cache entry.
+        // If the fixture qualified, the subsequent bridge must reproduce both marks without OCR.
+        val retry = checkNotNull(cache.prepare(identity, checkNotNull(reusePolicy)))
+        bridge.verifiedScan = retry
+        val replay = bridge.scan(source, defaultScanArea, 30_000L, "FAST_REUSE", { _, _, _ -> })
+        assertEquals(reference, replay.transitionSummaries.map { it.actualFramePtsMs })
+        val metrics = JSONObject(File(replay.reportPath).readText()).getJSONObject("metrics")
+        if (retry.used) {
+            assertEquals(0, metrics.getInt("ocrInferenceCount"))
+            assertEquals(0, metrics.getInt("decodedFrameCount"))
+        }
+        Log.i("BatchScanQA", "Real scan reuse=${retry.used} lookupMs=${retry.lookupMs} pts=$reference")
     }
 
     @Test fun onePickedVideoKeepsItsScanAreaAfterReopeningAndCancellingAnEdit() {

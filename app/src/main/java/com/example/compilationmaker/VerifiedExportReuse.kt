@@ -97,7 +97,12 @@ internal class VerifiedExportReuse private constructor(
         private const val MAX_BYTES = 128L * 1024 * 1024
         private val last = AtomicReference<Entry?>()
 
-        suspend fun prepare(context: Context, sourceUri: Uri, settingsAndWindowsKey: String): VerifiedExportReuse? = optional {
+        suspend fun prepare(context: Context, sourceUri: Uri, settingsAndWindowsKey: String): VerifiedExportReuse? {
+            val source = localSource(context, sourceUri) ?: return null
+            return prepare(File(context.filesDir, "compilations"), source, settingsAndWindowsKey, BuildConfig.VERSION_CODE)
+        }
+
+        internal suspend fun localSource(context: Context, sourceUri: Uri): Source? = optional {
             if (Build.VERSION.SDK_INT < 30 || sourceUri.scheme != "content" ||
                 sourceUri.query != null || sourceUri.fragment != null
             ) return@optional null
@@ -120,7 +125,7 @@ internal class VerifiedExportReuse private constructor(
             val resolver = context.contentResolver
             val columns = arrayOf(MediaColumns._ID, MediaColumns.VOLUME_NAME, MediaColumns.GENERATION_MODIFIED,
                 MediaColumns.SIZE, MediaColumns.IS_PENDING, MediaColumns.IS_TRASHED, MediaColumns.MIME_TYPE)
-            val source = Source(sourceUri.toString(), stamp = {
+            Source(sourceUri.toString(), stamp = {
                 resolver.query(media, columns, null, null, null)?.use { row ->
                     if (row.count != 1 || !row.moveToFirst() || columns.indices.any { row.isNull(it) } ||
                         row.getLong(0) != id || row.getInt(4) != 0 || row.getInt(5) != 0 ||
@@ -133,7 +138,6 @@ internal class VerifiedExportReuse private constructor(
                     Stamp(volume, MediaStore.getVersion(context, volume), row.getLong(2), row.getLong(3), id)
                 }
             }, open = { resolver.openInputStream(sourceUri) })
-            prepare(File(context.filesDir, "compilations"), source, settingsAndWindowsKey, BuildConfig.VERSION_CODE)
         }
 
         internal suspend fun prepare(dir: File, source: Source, settings: String, version: Int): VerifiedExportReuse? = optional {
@@ -146,7 +150,7 @@ internal class VerifiedExportReuse private constructor(
             VerifiedExportReuse(Key(dir, source.uri, stamp, settings, version), source, hash)
         }
 
-        private suspend fun digest(input: InputStream, expected: Long, copy: OutputStream? = null): ByteArray {
+        internal suspend fun digest(input: InputStream, expected: Long, copy: OutputStream? = null): ByteArray {
             val started = System.nanoTime()
             val md = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(256 * 1024)

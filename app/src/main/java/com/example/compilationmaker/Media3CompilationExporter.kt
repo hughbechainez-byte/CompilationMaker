@@ -61,6 +61,7 @@ internal class Media3CompilationExporter(context: Context) {
         }
         event("started", routeDetails().put("requestedMode", mode).put("scope", scope))
         val completed = org.json.JSONObject()
+        val packets = PacketMetrics()
         suspendCancellableCoroutine { continuation ->
             val handler = Handler(Looper.getMainLooper())
             var transformer: Transformer? = null
@@ -122,7 +123,7 @@ internal class Media3CompilationExporter(context: Context) {
                         .build()
                     val pipeline = if (directVideo && android.os.Build.VERSION.SDK_INT >= 31) {
                         check(!hybrid && !streamCopy)
-                        DirectVideoPipeline(DirectFrameLedger(segments), fastExport = route == ExportRoute.FastExact)
+                        DirectVideoPipeline(DirectFrameLedger(segments), fastExport = route == ExportRoute.FastExact || route == ExportRoute.HybridDirect)
                     } else null
                     val listener = object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -140,6 +141,10 @@ internal class Media3CompilationExporter(context: Context) {
                                 details.put("videoConversionProcess", exportResult.videoConversionProcess)
                                     .put("audioConversionProcess", exportResult.audioConversionProcess)
                                     .put("optimizationResult", exportResult.optimizationResult)
+                                packets.report(details, exportResult.videoFrameCount)
+                                if (android.os.Build.VERSION.SDK_INT >= 31 && pipeline != null) {
+                                    details.put("videoDecoderName", pipeline.decoderName)
+                                }
                                 ExportTelemetry.annotate(details, mode, scope)
                                 val names = details.keys()
                                 while (names.hasNext()) {
@@ -163,6 +168,7 @@ internal class Media3CompilationExporter(context: Context) {
                         }
                     }
                     val builder = Transformer.Builder(appContext)
+                        .setMuxerFactory(packets)
                         .setAudioMimeType(MimeTypes.AUDIO_AAC)
                         .setVideoMimeType(MimeTypes.VIDEO_H264)
                         .addListener(listener)
@@ -236,6 +242,7 @@ internal class Media3CompilationExporter(context: Context) {
         }
         event("started", org.json.JSONObject().put("count", clips.size).put("scope", "concat"))
         val completed = org.json.JSONObject()
+        val packets = PacketMetrics()
         suspendCancellableCoroutine { continuation ->
             val handler = Handler(Looper.getMainLooper())
             var transformer: Transformer? = null
@@ -291,6 +298,8 @@ internal class Media3CompilationExporter(context: Context) {
                                 .put("audioEncoderName", exportResult.audioEncoderName)
                                 .put("optimizationResult", exportResult.optimizationResult)
                                 .put("fileSizeBytes", exportResult.fileSizeBytes)
+                            details.put("videoFrameCount", exportResult.videoFrameCount)
+                            packets.report(details, exportResult.videoFrameCount)
                             ExportTelemetry.annotate(details, "hybrid_concat", "concat")
                             for (key in details.keys()) completed.put(key, details.get(key))
                             event("completed", details)
@@ -307,6 +316,7 @@ internal class Media3CompilationExporter(context: Context) {
                         }
                     }
                     val activeTransformer = Transformer.Builder(appContext)
+                        .setMuxerFactory(packets)
                         .setAudioMimeType(MimeTypes.AUDIO_AAC)
                         .setVideoMimeType(MimeTypes.VIDEO_H264)
                         .addListener(listener)

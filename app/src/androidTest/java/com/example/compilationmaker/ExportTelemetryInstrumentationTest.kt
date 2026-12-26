@@ -52,6 +52,13 @@ class ExportTelemetryInstrumentationTest {
                     assertEquals("end_not_exact_sync", AlignedVideoCopy.probe(
                         context, input, listOf(SegmentWindow(1_000L, 2_999L))
                     ).reason)
+                    val ordinary = listOf(SegmentWindow(1_500L, 9_500L))
+                    val gops = requireNotNull(planGops(context, input, ordinary))
+                    assertEquals(7_000_000L, gops.interiorUs)
+                    assertEquals(500_000L, gops.windows.single().prefixUs)
+                    assertEquals(500_000L, gops.windows.single().suffixUs)
+                    assertTrue(requireNotNull(planGops(context, input, aligned)).aligned)
+                    verifyPacketRejections()
                     VideoCompilationEngine(context).use { engine ->
                         suspend fun run(
                             requestCopy: Boolean,
@@ -107,6 +114,29 @@ class ExportTelemetryInstrumentationTest {
                         assertEquals("start_not_exact_sync", fallback.getString("routeReason"))
                         assertEquals("transcoded", fallback.getString("actualVideoMethod"))
                         assertEquals(0, fallback.getInt("streamCopyClips"))
+                        assertEquals(0L, fallback.getLong("copiedVideoBytes"))
+                        assertTrue(fallback.getLong("encodedVideoBytes") > 0L)
+                        assertEquals(300L, joinedEvent.getLong("copiedVideoPackets"))
+                        assertEquals(0L, joinedEvent.getLong("encodedVideoPackets"))
+                        val (ordinaryOutput, event) = run(true, copy, ordinary)
+                        assertTrue(kotlin.math.abs(ordinaryOutput.durationMs - 8_000L) <= 50L)
+                        assertEquals(7_000_000L, event.getLong("gopInteriorUs"))
+                        assertEquals("transcoded", event.getString("actualVideoMethod"))
+                        assertEquals(480L, event.getLong("encodedVideoPackets"))
+                        assertEquals(0L, event.getLong("copiedVideoPackets"))
+                        assertTrue(event.getInt("exportAttempts") >= 1)
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            assertTrue(event.getBoolean("directVideo") || event.getInt("exportAttempts") >= 2)
+                        }
+                        if (gops.candidate() == "eligible" && android.os.Build.VERSION.SDK_INT >= 31) {
+                            val report = GopSplice.exercise(context, input, gops, engine)
+                            if (report.has("rejected")) assertTrue(report.getJSONArray("rejected").length() > 0)
+                            else {
+                                assertEquals(420L, report.getLong("copiedVideoPackets"))
+                                assertEquals(60L, report.getLong("encodedVideoPackets"))
+                                assertTrue(report.getLong("copiedAudioPackets") > 0L)
+                            }
+                        }
                     }
                 }
             }
@@ -116,5 +146,21 @@ class ExportTelemetryInstrumentationTest {
             copy.delete()
             source.delete()
         }
+    }
+
+    private fun verifyPacketRejections() {
+        fun packet(value: Int) = java.nio.ByteBuffer.wrap(byteArrayOf(value.toByte()))
+        fun ledger() = GopSplice.Ledger().apply {
+            append(0L, packet(1), true)
+            append(16_667L, packet(2), false)
+            verify(0L, packet(1), true)
+        }
+        ledger().apply { verify(16_667L, packet(2), false); finish() }
+        assertTrue(runCatching { ledger().finish() }.isFailure)
+        assertTrue(runCatching { ledger().append(16_666L, packet(3), false) }.isFailure)
+        assertTrue(runCatching { ledger().verify(20_000L, packet(2), false) }.isFailure)
+        assertTrue(runCatching {
+            ledger().apply { verify(16_667L, packet(3), false); finish() }
+        }.isFailure)
     }
 }

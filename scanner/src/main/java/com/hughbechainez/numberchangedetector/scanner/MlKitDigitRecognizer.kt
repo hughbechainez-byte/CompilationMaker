@@ -53,7 +53,6 @@ class MlKitDigitRecognizer : DigitRecognizer {
     private val inFlight = AtomicInteger(0)
     private var binarizePixels = IntArray(0)
     private var binarizeLuma = IntArray(0)
-    private var flatThumbPixels = IntArray(0)
     private var closed = false
     override var inferenceCount: Int = 0
         private set
@@ -67,23 +66,25 @@ class MlKitDigitRecognizer : DigitRecognizer {
     }
 
     override suspend fun recognize(bitmap: Bitmap, aggressive: Boolean): DigitRecognition =
-        recognizeMeasured(bitmap, aggressive) { _, _ -> }
+        recognizeMeasured(bitmap, aggressive, { _, _ -> })
 
     internal suspend fun recognizeMeasured(
-        bitmap: Bitmap, aggressive: Boolean, count: (String, Long) -> Unit
+        bitmap: Bitmap, aggressive: Boolean, count: (String, Long) -> Unit,
+        thresholdRequest: ThresholdMemo.Request? = null
     ): DigitRecognition {
         val queuedAt = android.os.SystemClock.elapsedRealtime()
         gate.lock()
         try {
             count("ocrGateWaitMs", android.os.SystemClock.elapsedRealtime() - queuedAt)
-            return recognizeLocked(bitmap, aggressive, count)
+            return recognizeLocked(bitmap, aggressive, count, thresholdRequest)
         } finally {
             gate.unlock()
         }
     }
 
     private suspend fun recognizeLocked(
-        bitmap: Bitmap, aggressive: Boolean, count: (String, Long) -> Unit
+        bitmap: Bitmap, aggressive: Boolean, count: (String, Long) -> Unit,
+        thresholdRequest: ThresholdMemo.Request? = null
     ): DigitRecognition {
         check(!closed) { "Digit recognizer is closed" }
         require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0)
@@ -93,11 +94,30 @@ class MlKitDigitRecognizer : DigitRecognizer {
         if (!aggressive || raw.status == DigitRecognitionStatus.TIMEOUT || raw.status == DigitRecognitionStatus.OCR_FAILURE) {
             return raw
         }
-        if (isFlatAggressiveMiss(bitmap)) return raw
+        // Read once for both the flat-frame check and the threshold pass.
+        val length = bitmap.width * bitmap.height
+        if (binarizePixels.size < length) {
+            binarizePixels = IntArray(length)
+            binarizeLuma = IntArray(length)
+        }
+        bitmap.getPixels(binarizePixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        if (shouldSkipAggressiveBinarize(coarseLumaThumb(binarizePixels, bitmap.width, bitmap.height))) return raw
+        binarizeInPlace(binarizePixels, binarizeLuma, length)
+        val retry = thresholdRequest?.takeIf { raw.status == DigitRecognitionStatus.NO_TEXT }
+        if (retry != null) {
+            count("thresholdMemoChecks", 1L)
+            val match = retry.memo.match(bitmap.width, bitmap.height, binarizePixels, retry.provider, retry.exact)
+            if (match != null) {
+                count("thresholdMemoHits", 1L)
+                return match.copy(elapsedMs = raw.elapsedMs)
+            }
+        }
 
-        val threshold = binarize(bitmap)
+        val threshold = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
         return try {
+            threshold.setPixels(binarizePixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             val enhanced = recognizeOnce(threshold, "adaptive-threshold", count)
+            if (retry != null) retry.memo.observe(retry.timeMs, enhanced)
             if (enhanced.value != null) adjudicate(enhanced, threshold) else betterOf(raw, enhanced)
         } finally {
             if (!threshold.isRecycled) threshold.recycle()
@@ -188,7 +208,7 @@ class MlKitDigitRecognizer : DigitRecognizer {
     private data class Parsed(val value: Int?, val confidence: Float, val bounds: RecognitionBounds?)
 
     private fun parse(text: Text): Parsed {
-        val pattern = Regex("^[0-9]{1,3}$")
+        val pattern = COUNTER_PATTERN
         val matches = ArrayList<Parsed>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
@@ -254,28 +274,6 @@ class MlKitDigitRecognizer : DigitRecognizer {
         continuation.invokeOnCancellation { terminal.compareAndSet(false, true) }
     }
 
-    private fun binarize(source: Bitmap): Bitmap {
-        val length = source.width * source.height
-        if (binarizePixels.size < length) {
-            binarizePixels = IntArray(length)
-            binarizeLuma = IntArray(length)
-        }
-        source.getPixels(binarizePixels, 0, source.width, 0, 0, source.width, source.height)
-        binarizeInPlace(binarizePixels, binarizeLuma, length)
-        return Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).apply {
-            setPixels(binarizePixels, 0, source.width, 0, 0, source.width, source.height)
-        }
-    }
-
-    private fun isFlatAggressiveMiss(source: Bitmap): Boolean {
-        val length = source.width * source.height
-        if (flatThumbPixels.size < length) flatThumbPixels = IntArray(length)
-        source.getPixels(flatThumbPixels, 0, source.width, 0, 0, source.width, source.height)
-        return shouldSkipAggressiveBinarize(
-            coarseLumaThumb(flatThumbPixels, source.width, source.height)
-        )
-    }
-
     override fun close() {
         if (closed) return
         closed = true
@@ -286,6 +284,7 @@ class MlKitDigitRecognizer : DigitRecognizer {
         // These callbacks only release task ownership or resume the calling coroutine.
         // Avoid an extra trip through the main looper while PiP or progress UI is busy.
         val completionExecutor = Executor { it.run() }
+        val COUNTER_PATTERN = Regex("^[0-9]{1,3}$")
         const val OCR_TIMEOUT_MS = 5_000L
         const val OCR_IDLE_TIMEOUT_MS = 1_000L
         const val OCR_IDLE_POLL_MS = 10L

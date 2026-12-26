@@ -21,14 +21,25 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
-/** Use -e denseBatch true on an idle lab install with automatic saving off.
- * The same test APK exercises the installed .88 or .89 worker. */
+/** Disposable emulator only, with automatic saving off. Use -e denseBatch true, optionally
+ * -e denseProfile FAST_REUSE -e denseLanes 1 -e denseItems 8 -e denseTrials 3 -e denseMode hybrid.
+ * Each run gets a separate trace and fresh file URIs so cached scans cannot inflate throughput. */
 @RunWith(AndroidJUnit4::class)
 class DenseBatchParityTest {
-    private val rates = listOf(30, 60, 30, 60)
-
     @Test fun sustainedFastBatch() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("denseBatch") == "true")
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("denseBatch") == "true")
+        val profile = args.getString("denseProfile") ?: "FAST"
+        require(profile == "FAST" || profile == "FAST_REUSE")
+        val lanes = (args.getString("denseLanes") ?: "2").toInt().also { require(it in 1..2) }
+        val count = (args.getString("denseItems") ?: "4").toInt().also { require(it in 1..11) }
+        val trials = (args.getString("denseTrials") ?: "1").toInt().also { require(it in 1..5) }
+        val hybrid = args.getString("denseMode") == "hybrid"
+        val rates = List(count) { if (it % 2 == 0) 30 else 60 }
+        repeat(trials) { trial -> runTrial(profile, lanes, rates, trial, hybrid) }
+    }
+
+    private fun runTrial(profile: String, lanes: Int, rates: List<Int>, trial: Int, hybrid: Boolean) {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val context = instrument.targetContext
         check(!CompletionAutomation(context).options().autoSave) { "This lab requires automatic saving off" }
@@ -44,15 +55,17 @@ class DenseBatchParityTest {
             BatchItem(UUID.randomUUID(), Uri.fromFile(source).toString(), "dense${rates[i]}-$i.mp4",
                 File(outputs, "dense-$id-$i.mp4").absolutePath)
         }
-        val plan = BatchPlan(id, items, ScanWindow(0f, .8f, .1f, .2f).toAreaJson(), "FAST",
+        val plan = BatchPlan(id, items, ScanWindow(0f, .8f, .1f, .2f).toAreaJson(), profile,
             ExportQuality.Low.ordinal, ExportFormat.Mp4.ordinal, TransitionStyle.Instant.ordinal,
-            continuous = true, parallelism = 2, indexedRefinement = true, fastExport = true, hybridExport = false)
+            continuous = true, parallelism = lanes, indexedRefinement = true, fastExport = !hybrid, hybridExport = hybrid)
         val queue = BatchQueue(context)
         val manager = WorkManager.getInstance(context)
         val prefs = context.getSharedPreferences("batch_queue", Context.MODE_PRIVATE)
         val scans = File(context.filesDir, "scan_reports")
         val existing = scans.list().orEmpty().toSet()
         val run = JSONObject().put("batchId", id).put("versionCode", version).put("workerId", plan.workerId.toString())
+        run.put("profile", profile).put("scanLanes", plan.laneCount).put("trial", trial)
+            .put("hybrid", hybrid).put("count", rates.size)
         var enqueued = false
         var finished = false
         try {
@@ -70,7 +83,7 @@ class DenseBatchParityTest {
                 val start = SystemClock.elapsedRealtime()
                 enqueued = true
                 queue.ensureEnqueued(plan)
-                while (SystemClock.elapsedRealtime() - start < 900_000L) {
+                while (SystemClock.elapsedRealtime() - start < 225_000L * maxOf(4, rates.size)) {
                     val info = manager.getWorkInfoById(plan.workerId).get(15, TimeUnit.SECONDS)
                     if (info != null && info.state.isFinished) {
                         finished = true
@@ -111,7 +124,7 @@ class DenseBatchParityTest {
                 assertEquals("Item $i: ${result?.detail}", BatchOutcome.SAVED, result?.outcome)
                 val job = checkNotNull(jobs[i]) { "Missing unique benchmark for item $i" }
                 val report = checkNotNull(reports[i]) { "Missing scan for item $i" }
-                verifyJob(job, report, item, rates[i], id)
+                verifyJob(job, report, item, rates[i], plan)
                 duration += report.getLong("videoDurationMs")
             }
             val wall = run.getLong("enqueueToTerminalMs")
@@ -121,10 +134,22 @@ class DenseBatchParityTest {
                 assertEquals("batch_summary", summary.getString("recordType"))
                 assertEquals(id, summary.getString("batchId"))
                 assertEquals("completed", summary.getString("status"))
-                assertEquals(2, summary.getInt("scanLanes"))
-                assertEquals(2, summary.getInt("peakScanSlots"))
-                assertTrue(summary.getInt("peakActiveItems") in 2..summary.getInt("activeLimit"))
-                assertTrue(summary.getInt("activeLimit") in 2..3)
+                assertEquals(plan.laneCount, summary.getInt("scanLanes"))
+                val minimum = if (summary.optInt("admissionRestrictions") > 0) 1 else plan.laneCount
+                assertTrue(summary.getInt("peakScanSlots") in minimum..plan.laneCount)
+                assertTrue(summary.getInt("peakActiveItems") in minimum..summary.getInt("activeLimit"))
+                val upperBound = if (plan.laneCount == 1) 1 else minOf(3, items.size)
+                assertTrue(summary.getInt("activeLimit") in plan.laneCount..upperBound)
+                if (version >= 100) {
+                    assertEquals(0, summary.getInt("reusedScanItems"))
+                    assertEquals(0, summary.getInt("interruptedItems"))
+                    assertEquals(0, summary.getInt("notStarted"))
+                    assertEquals(items.size, summary.getInt("exportWaitSamples"))
+                    assertTrue(summary.getLong("p50ExportWaitMs") <= summary.getLong("p95ExportWaitMs"))
+                    assertTrue(summary.getLong("p95ExportWaitMs") <= summary.getLong("maxExportWaitMs"))
+                    assertTrue(summary.getLong("sumScanDuringRenderMs") in 0L..summary.getLong("sumScanWorkMs"))
+                    assertEquals(jobs.sumOf { it!!.getLong("batchScanWorkMs") }, summary.getLong("sumScanWorkMs"))
+                }
                 assertEquals(items.size, summary.getInt("saved"))
                 assertEquals(items.size, summary.getInt("finishedThisAttempt"))
                 assertEquals(0, summary.getInt("unfinished"))
@@ -149,13 +174,15 @@ class DenseBatchParityTest {
         }
     }
 
-    private fun verifyJob(job: JSONObject, report: JSONObject, item: BatchItem, fps: Int, batchId: String) {
-        assertEquals(batchId, job.getString("batchId"))
+    private fun verifyJob(job: JSONObject, report: JSONObject, item: BatchItem, fps: Int, plan: BatchPlan) {
+        assertEquals(plan.id, job.getString("batchId"))
         assertEquals(item.id.toString(), job.getString("jobId"))
-        assertEquals("FAST", job.getString("profile"))
+        assertEquals(plan.profile, job.getString("profile"))
         assertEquals(30_000L, job.getLong("checkpointIntervalMs"))
-        assertEquals(1, job.getInt("refinementLaneLimit"))
-        assertTrue(job.getBoolean("indexedRefinement") && job.getBoolean("fastExportRequested"))
+        if (plan.laneCount > 1) assertEquals(1, job.getInt("refinementLaneLimit"))
+        assertTrue(job.getBoolean("indexedRefinement"))
+        assertEquals(plan.fastExport, job.getBoolean("fastExportRequested"))
+        assertEquals(plan.hybridExport, job.getBoolean("hybridExportRequested"))
         assertTrue(job.getBoolean("success"))
         assertEquals("SUCCEEDED", job.getString("outcome"))
         val verified = job.getJSONObject("finalExport")

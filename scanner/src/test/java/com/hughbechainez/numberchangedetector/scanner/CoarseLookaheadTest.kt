@@ -59,6 +59,32 @@ class CoarseLookaheadTest {
         assertEquals(1, roi.closes)
     }
 
+    @Test fun decoderReleasesAnUndeliverableResultOnCancellation() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val complete = CompletableDeferred<Unit>()
+        val late = Roi(120_000L)
+        val lane = launch {
+            readFrameOnIo {
+                withContext(NonCancellable) {
+                    started.complete(Unit)
+                    complete.await()
+                    late
+                }
+            }
+            error("A cancelled lane must not consume a frame")
+        }
+        started.await()
+        lane.cancel()
+        complete.complete(Unit)
+        lane.join()
+        assertEquals(1, late.closes)
+
+        val delivered = Roi(150_000L)
+        assertEquals(delivered, readFrameOnIo { delivered })
+        assertEquals(0, delivered.closes)
+        delivered.close()
+    }
+
     @Test fun cancellationWaitsForNativeReadAndReleasesLateRoi() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val complete = CompletableDeferred<Unit>()

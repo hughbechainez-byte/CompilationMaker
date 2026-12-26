@@ -3,7 +3,7 @@ package com.hughbechainez.numberchangedetector.scanner
 import android.graphics.Bitmap
 
 /** Lane-local, bounded cache. Even a one-pixel difference requires fresh recognition. */
-internal class RoiRecognitionCache {
+internal class RoiRecognitionCache(private val smallRoiCapacity: Int = 4) {
     private data class Entry(val pixels: IntArray, val evidence: DigitEvidence)
     private val entries = ArrayList<Entry>(4)
     private var buffer = IntArray(0)
@@ -11,6 +11,26 @@ internal class RoiRecognitionCache {
     private var height = 0
     private var aggressive = false
     private var eligible = false
+    private var provider = ""
+    private var exact = false
+    private var capacity = 4
+
+    // The lane's lifetime scopes source, normalized ROI, orientation, scale and OCR version.
+    // Coarse votes cannot become independent frame evidence following a decoder switch.
+    fun bindReader(provider: String, exact: Boolean): Boolean {
+        if (this.provider != provider || this.exact != exact) {
+            entries.clear()
+            eligible = false
+            this.provider = provider
+            this.exact = exact
+            return true
+        }
+        return false
+    }
+
+    fun recordShadow(shadow: NumericTemplateShadow, evidence: DigitEvidence, count: (String, Long) -> Unit) {
+        if (eligible) shadow.observe(width, height, buffer, provider, exact, evidence, count)
+    }
 
     fun match(crop: Bitmap, aggressive: Boolean): DigitEvidence? =
         matchPixels(crop.width, crop.height, aggressive) { pixels ->
@@ -19,14 +39,19 @@ internal class RoiRecognitionCache {
 
     internal fun matchPixels(w: Int, h: Int, aggressive: Boolean, read: (IntArray) -> Unit): DigitEvidence? {
         val count = w.toLong() * h
-        eligible = count in 1..65536
-        if (!eligible) return null
+        eligible = w > 0 && h > 0 && count in 1..65536
+        if (!eligible) {
+            entries.clear()
+            return null
+        }
         if (width != w || height != h || this.aggressive != aggressive) {
             entries.clear()
             width = w
             height = h
             this.aggressive = aggressive
             buffer = IntArray(count.toInt())
+            // Keep the same maximum retained pixel budget as four 256x256 crops.
+            capacity = minOf(smallRoiCapacity.coerceIn(4, 16), 262_144 / buffer.size)
         }
         read(buffer)
         return entries.firstOrNull { it.pixels.contentEquals(buffer) }?.evidence
@@ -39,7 +64,7 @@ internal class RoiRecognitionCache {
     fun remember(evidence: DigitEvidence) {
         if (!eligible || (evidence.status != DigitRecognitionStatus.PARSED &&
                 evidence.status != DigitRecognitionStatus.NO_TEXT && evidence.status != DigitRecognitionStatus.NO_VALID_INTEGER)) return
-        val spare = if (entries.size == 4) entries.removeAt(0).pixels else IntArray(buffer.size)
+        val spare = if (entries.size == capacity) entries.removeAt(0).pixels else IntArray(buffer.size)
         entries.add(Entry(buffer, evidence))
         buffer = spare
     }
@@ -57,7 +82,7 @@ internal fun DigitEvidence.atExactFrame(requestedMs: Long, actualMs: Long?): Dig
     copy(requestedTimeMs = requestedMs, actualFramePtsMs = actualMs, elapsedMs = 0L)
 
 /** Reuse coarse classifications only for two-tone overlays independently read the same way twice. */
-internal class CoarseOverlayCache {
+internal class CoarseOverlayCache(private val minimumConfidence: Float = .65f) {
     internal class Shape(val width: Int, val height: Int, val pixels: ByteArray) {
         private val hash = 31 * (31 * width + height) + pixels.contentHashCode()
         override fun hashCode() = hash
@@ -100,12 +125,25 @@ internal class CoarseOverlayCache {
         if (shape == null) return
         val entry = entries[shape]
         if (entry == null) {
-            if (evidence.parsedNumber != null && evidence.confidence >= .65f) entries[shape] = Entry(evidence)
-        } else if (evidence.parsedNumber != entry.evidence.parsedNumber || evidence.confidence < .65f) {
+            if (evidence.parsedNumber != null && evidence.confidence in minimumConfidence..1f) entries[shape] = Entry(evidence)
+        } else if (evidence.parsedNumber != entry.evidence.parsedNumber || evidence.confidence !in minimumConfidence..1f) {
             entry.conflict = true
         } else if (evidence.requestedTimeMs != entry.evidence.requestedTimeMs) {
             entry.confirmed = true
             entry.hits = 0
         }
+    }
+}
+
+/** A previous exact vote must have come from an exact PTS. Avoid carrying a weak or
+ * ambiguous result past a change. Missing/error evidence is never a reusable blank. */
+internal fun DigitEvidence.mayReuseRoi(exact: Boolean, currentPts: Long?, now: Long): Boolean {
+    if (branch == "verified-threshold") return false
+    if (exact && (actualFramePtsMs != requestedTimeMs || currentPts != now)) return false
+    return when (status) {
+        DigitRecognitionStatus.PARSED -> parsedNumber != null && parsedNumber != 6 && parsedNumber != 9 &&
+            confidence in .75f..1f
+        DigitRecognitionStatus.NO_TEXT -> parsedNumber == null
+        else -> false
     }
 }

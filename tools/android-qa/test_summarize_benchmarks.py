@@ -36,6 +36,17 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(40, result["profiles"]["FAST_REUSE"]["unusedPct"])
         self.assertEqual(25, result["profiles"]["FAST_REUSE"]["scanWorkDuringRenderPct"])
 
+    def test_reused_marks_are_separate_from_new_scans_and_latency(self):
+        rows = [dict(self.job, totalMs=n) for n in range(1, 21)]
+        rows.append(dict(self.job, totalMs=9999, reusedScan=True, scanThroughput=999, ocrCallCount=50))
+        summary = report(rows)
+        self.assertEqual(1, summary["reusedScanSuccesses"])
+        self.assertEqual(20, summary["freshSuccesses"])
+        profile = summary["profiles"]["FAST_REUSE"]
+        self.assertEqual(20, profile["completedScansWithDiagnostics"])
+        self.assertEqual(0, profile["ocrCalls"])
+        self.assertEqual({"n": 20, "median": 10.5, "p95": 19}, profile["freshLatencyMs"]["totalMs"])
+
     def test_overlapping_files_are_deduplicated_without_collapsing_retries(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "logs.txt"

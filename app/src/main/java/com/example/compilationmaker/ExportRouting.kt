@@ -15,6 +15,7 @@ internal enum class ExportRoute(val requestedMode: String, val reason: String? =
     AlignedCopy("stream_copy", "exact_sync_edges"),
     FastExact("stream_copy"),
     HybridTrim("hybrid"),
+    HybridDirect("hybrid", "incompatible_trim_prefix"),
     HybridExact("hybrid", "repeated_trim_format_mismatch")
 }
 

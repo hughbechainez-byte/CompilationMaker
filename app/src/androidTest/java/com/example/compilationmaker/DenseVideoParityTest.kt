@@ -19,6 +19,7 @@ import java.io.File
  * Opt-in comparison for two release APKs using the same test APK. Supply dense30.mp4
  * or dense60.mp4 in /data/local/tmp/CompilationQA with an initially blank bottom-left
  * counter showing 1, 2 and 3 at 23.37, 71.21 and 119.47 seconds. Retain renders for scoring.
+ * Supply -e denseProfile FAST_REUSE to test the reuse profile. Default is FAST.
  */
 @RunWith(AndroidJUnit4::class)
 class DenseVideoParityTest {
@@ -26,6 +27,8 @@ class DenseVideoParityTest {
         val args = InstrumentationRegistry.getArguments()
         val fps = args.getString("denseFps")?.toIntOrNull()
         assumeTrue(fps == 30 || fps == 60)
+        val profile = args.getString("denseProfile") ?: "FAST"
+        require(profile == "FAST" || profile == "FAST_REUSE")
         val hybrid = args.getString("denseMode") == "hybrid"
         val scanOnly = args.getString("denseMode") == "scan"
         val trials = (args.getString("denseTrials")?.toIntOrNull() ?: 1).coerceIn(1, 5)
@@ -44,10 +47,11 @@ class DenseVideoParityTest {
             repeat(trials) { index ->
                 val begin = SystemClock.elapsedRealtime()
                 val plan = CanonicalScannerBridge(context, refinementLimit = 1, indexedRefinement = true)
-                    .scan(uri, ScanWindow(0f, .8f, .1f, .2f), 30_000L, "FAST", { _, _, _ -> })
+                    .scan(uri, ScanWindow(0f, .8f, .1f, .2f), 30_000L, profile, { _, _, _ -> })
                 val scanned = SystemClock.elapsedRealtime()
                 val file = File(plan.reportPath)
                 val report = JSONObject(file.readText()).put("scanMs", scanned - begin)
+                report.put("requestedProfile", profile).put("trial", index).put("fixtureFps", fps)
                 file.delete()
                 val trace = File(dir, "trial-$index.json")
                 trace.writeText(report.toString())

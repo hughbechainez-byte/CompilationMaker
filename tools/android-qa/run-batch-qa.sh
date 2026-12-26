@@ -6,8 +6,37 @@ fixtures=$3
 serial_args=()
 if [[ -n "${ANDROID_SERIAL:-}" ]]; then serial_args=(-s "$ANDROID_SERIAL"); fi
 device() { adb "${serial_args[@]}" "$@"; }
+# Only the disposable hosted emulator gets the older production APK and seeded settings.
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    previous="$fixtures/previous.apk"
+    curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.17.90/CompilationMaker-v0.17.90.apk" -o "$previous"
+    echo "671902780573ff4c89c9fe8c93bf1c67bf5447c7f37b780fc0f08fd0bef02389  $previous" | sha256sum -c -
+    device shell mkdir -p /data/local/tmp/CompilationQA
+    # Resample the labeled source to exercise dense PTS and one-second GOPs.
+    # These are cadence fixtures, not independent examples of real motion.
+    for fps in 30 60; do
+        video="$fixtures/upgrade-$fps.mp4"
+        ffmpeg -hide_banner -loglevel error -nostdin -y -i "$fixtures/Batch_Match.mp4" -t 130 \
+            -vf "scale=582:328:flags=lanczos,fps=$fps" -an -c:v libx264 -preset ultrafast -threads 2 \
+            -crf 13 -pix_fmt yuv420p -g "$fps" -keyint_min "$fps" -sc_threshold 0 "$video"
+        sha256sum "$video"
+        device push "$video" /data/local/tmp/CompilationQA/
+    done
+    upgrade_check() {
+        local log="$fixtures/upgrade-$1.log"
+        device logcat -c
+        device shell am instrument -w -r -e class com.example.compilationmaker.UpgradeContinuityTest \
+            -e upgradePhase "$1" com.hughbechainez.compilationmaker.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+        device logcat -d -s DenseQA:I AndroidRuntime:E
+        grep -Eq 'OK \(1 test\)' "$log"
+    }
+    device install -r -g "$previous"
+    device install -r -g "$tests"
+    upgrade_check seed
+fi
 device install -r -g "$apk"
 device install -r -g "$tests"
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then upgrade_check check; fi
 device shell pm clear com.hughbechainez.compilationmaker >/dev/null
 device shell pm grant com.hughbechainez.compilationmaker android.permission.READ_MEDIA_VIDEO
 device shell pm grant com.hughbechainez.compilationmaker android.permission.POST_NOTIFICATIONS

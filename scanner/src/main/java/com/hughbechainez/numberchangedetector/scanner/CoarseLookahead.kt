@@ -11,6 +11,10 @@ import kotlinx.coroutines.withContext
 internal fun isSingleLaneIndexedFast(profile: ScanProfile, indexed: Boolean, lanes: Int): Boolean =
     profile == ScanProfile.FAST && indexed && lanes == 1
 
+// Keep the FAST-only exact pixel policy independent of lookahead eligibility.
+internal fun allowCoarseLookahead(profile: ScanProfile, indexed: Boolean, lanes: Int): Boolean =
+    indexed && lanes == 1 && (profile == ScanProfile.FAST || profile == ScanProfile.FAST_REUSE)
+
 /** One ordered read per lane. A completed missing frame is still a completed read. */
 internal class CoarseLookahead<T : AutoCloseable>(
     private val scope: CoroutineScope,

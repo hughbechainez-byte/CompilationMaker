@@ -159,9 +159,27 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
         data.put("sourceCorrelationId",token).put("source",media(source,bytes))
         data.put("preScanTelemetryMs",SystemClock.elapsedRealtime()-start)
     }
+    fun reusePolicy(roi: ScanWindow): VerifiedScanReuse.Policy? {
+        val source = data.optJSONObject("source") ?: return null
+        return VerifiedScanReuse.Policy(
+            roi, source.optLong("durationMs"), source.optInt("rotation", -1), BuildConfig.VERSION_CODE,
+            data.optLong("checkpointIntervalMs"), data.optString("profile"), data.optBoolean("effectiveIndexedRefinement")
+        )
+    }
+
+    fun scanCache(ticket: VerifiedScanReuse.Ticket?) = safely {
+        data.put("reusedScan", ticket?.used == true)
+        if (ticket != null) {
+            data.put("scanCacheLookupMs", ticket.lookupMs)
+            data.put("scanCacheCommitMs", ticket.commitMs)
+            data.put("scanCacheRecorded", ticket.recorded)
+        }
+    }
+
     fun scanStarted() = safely {
         LocalPerformanceHistory(context).markScanAttempted(data.optString("profile"))
     }
+    fun scannerDiagnostics(): JSONObject? = data.optJSONObject("scannerDiagnostics")
     fun scanFinished(path: String?, timing: BatchPipeline.ScanTiming? = null)=safely {
         timing?.let {
             data.put("batchScanWorkMs", it.elapsedMs).put("scanDuringRenderMs", it.duringRenderMs)
@@ -230,7 +248,8 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
         // Confirmed, verified output only: preview/provisional, cancellation, and failure don't rank.
         if (!success || data.optString("outcome") != "SUCCEEDED" || data.optString("terminalStage") != "completed") return
         // Retain this run in the raw benchmark without ranking a file copy as an encode.
-        if (data.optJSONObject("finalExport")?.optString("actualVideoMethod") == "verified_reuse") return
+        if (data.optBoolean("reusedScan") ||
+            data.optJSONObject("finalExport")?.optString("actualVideoMethod") == "verified_reuse") return
         val verifiedDuration = verifiedOutputDurationForHistory ?: return
         val scan = data.optLong("scanAndRefineMs")
         val export = data.optLong("exportMs")
@@ -283,7 +302,9 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
                     .put("processCpuMs",Process.getElapsedCpuTime()-cpuStart).put("exportAttempts",attempts).put("resourceSnapshots",snapshots)
                 val duration=data.optLong("videoDurationMs")
                 val scan=data.optLong("scanAndRefineMs")
-                if(duration>0 && scan>0) data.put("scanThroughput",duration.toDouble()/scan)
+                if (duration > 0 && scan > 0 && !data.optBoolean("reusedScan")) {
+                    data.put("scanThroughput", duration.toDouble() / scan)
+                }
                 if(duration>0 && elapsed>0) data.put("endToEndThroughput",duration.toDouble()/elapsed)
                 val dir=File(context.filesDir,"benchmarks").apply{mkdirs()}
                 val target=File(dir,"${System.currentTimeMillis()}-${id}.json")

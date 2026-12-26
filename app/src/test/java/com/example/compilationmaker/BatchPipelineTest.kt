@@ -1,6 +1,8 @@
 package com.example.compilationmaker
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -12,6 +14,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 class BatchPipelineTest {
     @Test fun overlapRequiresParallelWorkAndMemoryHeadroom() {
@@ -71,6 +76,9 @@ class BatchPipelineTest {
             // A newly released encoder can have a granted waiter still awaiting dispatch.
             assertTrue(report.getInt("peakExportRequestsWaiting") in 2..3)
             assertEquals(2_000L, report.getLong("sumExportWaitMs"))
+            assertEquals(12, report.getInt("exportWaitSamples"))
+            assertEquals(0L, report.getLong("p50ExportWaitMs"))
+            assertEquals(1_000L, report.getLong("p95ExportWaitMs"))
             assertEquals(120.0, report.getDouble("batchThroughput"), 0.0)
         }
     }
@@ -192,5 +200,208 @@ class BatchPipelineTest {
             assertEquals(4.0, report.getDouble("finishedItemsPerMinute"), 0.0)
             assertEquals(2.0, report.getDouble("savedItemsPerMinute"), 0.0)
         }
+    }
+
+    private val normal = BatchResources(false, 96L * 1024 * 1024, 0)
+
+    @Test fun pressureRequiresDistinctSamplesAndRecoveryNeedsHeadroomAndCooldown() {
+        val policy = BatchAdmission()
+        val warm = normal.copy(thermalStatus = 2)
+        policy.observe(0, warm, false)
+        policy.observe(1_999, warm, false)
+        assertEquals(BatchAdmission.Mode.NORMAL, policy.mode)
+        policy.observe(2_000, warm, false)
+        assertEquals(BatchAdmission.Mode.ONE_SCAN, policy.mode)
+        assertTrue(policy.allows(active = 1, scanning = 0))
+        assertFalse(policy.allows(active = 1, scanning = 1))
+        assertFalse(policy.allows(active = 2, scanning = 0))
+        policy.observe(4_000, normal.copy(thermalStatus = 3), false)
+        assertEquals(BatchAdmission.Mode.SERIAL, policy.mode)
+        assertTrue(policy.allows(active = 0, scanning = 0))
+        assertFalse(policy.allows(active = 1, scanning = 0))
+        policy.observe(6_000, normal, false)
+        policy.observe(8_000, normal, false)
+        assertEquals(BatchAdmission.Mode.SERIAL, policy.mode)
+        policy.observe(10_000, normal.copy(heapHeadroomBytes = 36L * 1024 * 1024), false)
+        policy.observe(12_000, null, false)
+        policy.observe(14_000, normal, false)
+        assertEquals(BatchAdmission.Mode.SERIAL, policy.mode)
+        policy.observe(16_000, normal, false)
+        assertEquals(BatchAdmission.Mode.NORMAL, policy.mode)
+        assertEquals(2, policy.restrictions)
+        assertEquals(1, policy.restorations)
+        assertEquals(3, policy.thermalPressureSamples)
+        policy.observe(18_000, normal, true)
+        assertEquals(BatchAdmission.Mode.ONE_SCAN, policy.mode)
+        policy.observe(20_000, normal.copy(heapHeadroomBytes = 31L * 1024 * 1024), false)
+        assertEquals(BatchAdmission.Mode.SERIAL, policy.mode)
+        assertEquals(1, policy.memoryPressureSamples)
+    }
+
+    @Test fun pressureOnlyDefersNewJobsAndDoesNotBlockTheExportMutex() = runBlocking {
+        withTimeout(5_000) {
+            var time = 0L
+            var resources = normal
+            val pipeline = BatchPipeline(2, 3, { resources }) { time }
+            val encoder = Mutex()
+            val bothStarted = CompletableDeferred<Unit>()
+            val queued = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val entered = mutableListOf<Int>()
+            val saved = mutableListOf<Int>()
+            val work = async {
+                pipeline.process((0..7).toList()) { i, slot ->
+                    entered += i
+                    if (i == 0) {
+                        bothStarted.await()
+                        time = 3_000
+                        resources = normal.copy(lowMemory = true)
+                    } else if (i == 1) {
+                        bothStarted.complete(Unit)
+                        queued.await()
+                    }
+                    encoder.withBatchExport(slot) {
+                        if (i == 0) {
+                            queued.complete(Unit)
+                            release.await()
+                        }
+                        saved += i
+                        time += 3_000
+                        yield()
+                    }
+                    BatchOutcome.SAVED
+                }
+            }
+            queued.await()
+            repeat(4) { yield() }
+            assertEquals(listOf(0, 1), entered)
+            release.complete(Unit)
+            work.await()
+            assertEquals((0..7).toList(), entered)
+            assertEquals(entered, saved)
+            assertFalse(encoder.isLocked)
+            val summary = pipeline.summary("hot", 8, 8, 0, "completed")
+            assertEquals(2, summary.getInt("peakActiveItems"))
+            assertTrue(summary.getInt("delayedAdmissions") > 0)
+            assertEquals("SERIAL", summary.getString("admissionModeAtEnd"))
+            assertEquals(0, summary.getInt("unfinished"))
+            assertEquals(8, summary.getInt("saved"))
+        }
+    }
+
+    @Test fun cancellationDuringPressureWaitHonorsDurableResultsAndNeverClaimsAnotherJob() = runBlocking {
+        withTimeout(5_000) {
+            var time = 200L
+            val pipeline = BatchPipeline(2, 3, { normal.copy(thermalStatus = 4) }) { time }
+            val committed = CompletableDeferred<Unit>()
+            val work = async {
+                pipeline.process((0..10).toList()) { index, slot ->
+                    assertEquals(0, index)
+                    slot.scannedDurationMs = 10_000L
+                    slot.committed(BatchOutcome.SAVED)
+                    committed.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            committed.await()
+            yield()
+            time += 100
+            work.cancelAndJoin()
+            val report = pipeline.summary("stop", 11, 11, 0, "cancelled")
+            assertEquals(1, report.getInt("startedThisAttempt"))
+            assertEquals(1, report.getInt("finishedThisAttempt"))
+            assertEquals(1, report.getInt("saved"))
+            assertEquals(10, report.getInt("notStarted"))
+            assertEquals(0, report.getInt("interruptedItems"))
+            assertEquals(4, report.getInt("peakThermalStatus"))
+            assertEquals(1, report.getInt("delayedAdmissions"))
+            assertEquals(100L, report.getLong("admissionWaitMs"))
+        }
+    }
+
+    @Test fun reusedScansHaveSeparateTimeAndCannotInflateFreshThroughput() = runBlocking {
+        var clock = 0L
+        val pipeline = BatchPipeline(1, 1) { clock }
+        pipeline.process(listOf(false, true)) { reused, slot ->
+            slot.beginScan()
+            clock += if (reused) 100L else 900L
+            slot.reusedScan = reused
+            slot.endScan()
+            slot.scannedDurationMs = if (reused) 30_000L else 10_000L
+            BatchOutcome.SAVED
+        }
+        val summary = pipeline.summary("cached", 2, 2, 0, "completed")
+        assertEquals(900L, summary.getLong("sumScanWorkMs"))
+        assertEquals(100L, summary.getLong("reusedScanWorkMs"))
+        assertEquals(10_000L, summary.getLong("processedSourceDurationMs"))
+        assertEquals(30_000L, summary.getLong("reusedScanSourceMs"))
+        assertEquals(1, summary.getInt("reusedScanItems"))
+        assertEquals(40.0, summary.getDouble("inclusiveBatchThroughput"), 0.0)
+        assertFalse(summary.has("batchThroughput"))
+    }
+
+    @Test fun twoSlowFreshScansTriggerTemporaryOcrBackoffAndSeparatePerJobPeaks() = runBlocking {
+        var time = 0L
+        val pipeline = BatchPipeline(2, 3, { normal }) { time }
+        pipeline.process((0..3).toList()) { item, slot ->
+            slot.reusedScan = item == 1
+            slot.recordDiagnostics(JSONObject().put("peakActiveOcrRequests", if (item == 1) 7 else 2)
+                .put("codecDecoderStarts", 3L).put("ocrRawSamples", 10).put("ocrRawP95Ms", 510L))
+            time += 3_000L
+            BatchOutcome.NO_MATCHES
+        }
+        val summary = pipeline.summary("slow", 4, 4, 0, "completed")
+        assertEquals(2, summary.getInt("peakActiveOcrRequestsPerJob"))
+        assertEquals(9L, summary.getLong("codecDecoderStarts"))
+        assertEquals(3, summary.getInt("slowOcrScans"))
+        assertEquals(1, summary.getInt("admissionRestrictions"))
+        assertEquals("ONE_SCAN", summary.getString("admissionModeAtEnd"))
+    }
+
+    @Test fun concurrentAdmissionsStayBoundedAndClaimEveryItemOnceAcrossPressureChanges() = runBlocking {
+        withTimeout(10_000L) {
+            val time = AtomicLong()
+            val pipeline = BatchPipeline(2, 3, {
+                normal.copy(lowMemory = time.get() / 24_000L % 2 == 1L)
+            }) { time.get() }
+            val encoder = Mutex()
+            val seen = ConcurrentHashMap.newKeySet<Int>()
+            val items = (0 until 256).toList()
+            async(Dispatchers.Default) {
+                pipeline.process(items) { index, slot ->
+                    assertTrue(seen.add(index))
+                    time.addAndGet(2_000L)
+                    yield()
+                    if (index % 4 != 0) {
+                        encoder.withBatchExport(slot) { yield() }
+                        BatchOutcome.SAVED
+                    } else BatchOutcome.NO_MATCHES
+                }
+            }.await()
+            assertEquals(items.toSet(), seen)
+            assertFalse(encoder.isLocked)
+            val summary = pipeline.summary("concurrent", items.size, items.size, 0, "completed")
+            assertTrue(summary.getInt("peakScanSlots") in 1..2)
+            assertTrue(summary.getInt("peakActiveItems") in 1..3)
+            assertTrue(summary.getInt("admissionRestrictions") > 0)
+            assertEquals(192, summary.getInt("saved"))
+            assertEquals(64, summary.getInt("noMatches"))
+            assertEquals(0, summary.getInt("unfinished"))
+        }
+    }
+
+    @Test fun missingPressureDataRetainsCapacityButNeverSwallowsCancellation() = runBlocking {
+        val unavailable = BatchPipeline(2, 3, { error("service missing") }) { 10L }
+        unavailable.process((1..10).toList()) { _, _ -> yield(); BatchOutcome.SAVED }
+        val summary = unavailable.summary("normal", 10, 10, 0, "completed")
+        assertEquals(2, summary.getInt("peakScanSlots"))
+        assertEquals(10, summary.getInt("saved"))
+        assertEquals(0, summary.getInt("admissionRestrictions"))
+        val cancelled = BatchPipeline(2, 3, { throw CancellationException("stop") }) { 0L }
+        val failure = runCatching {
+            cancelled.process(listOf(1, 2)) { _, _ -> error("no work may be started") }
+        }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
+        assertEquals(0, cancelled.summary("cancelled", 2, 2, 0, "cancelled").getInt("startedThisAttempt"))
     }
 }

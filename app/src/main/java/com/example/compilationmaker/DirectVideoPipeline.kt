@@ -41,6 +41,8 @@ internal class DirectVideoPipeline(
             .setColorTransfer(C.COLOR_TRANSFER_SDR).build()
     }
 
+    @Volatile var decoderName: String? = null
+        private set
     @Volatile private var source: Source? = null
     @Volatile private var processor: Processor? = null
     @Volatile private var checkedEncoder = false
@@ -104,6 +106,7 @@ internal class DirectVideoPipeline(
             val expected = checkSource(format)
             val input = format.buildUpon().setColorInfo(expected.color).build()
             val decoder = stock.createForVideoDecoding(input, outputSurface, false, logSessionId)
+            decoderName = decoder.name
             return object : Codec by decoder {
                 private var lastFormat: Format? = null
 

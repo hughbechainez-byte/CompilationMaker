@@ -44,6 +44,26 @@ internal data class BatchPlan(val id: String, val items: List<BatchItem>, val ar
 internal enum class BatchOutcome { SAVED, NO_MATCHES, FAILED, CANCELLED }
 internal data class BatchResult(val outcome: BatchOutcome, val detail: String, val checkScanArea: Boolean = false)
 internal data class ItemProgress(val percent: Int, val result: BatchResult? = null)
+// A WorkManager observer can race a worker between checking the result and writing
+// a synthetic cancellation. Completed work is authoritative, including no matches.
+internal fun resolveBatchResult(prior: BatchResult?, candidate: BatchResult, observer: Boolean): BatchResult =
+    if (prior != null && (observer || prior.outcome == BatchOutcome.SAVED || prior.outcome == BatchOutcome.NO_MATCHES))
+        prior else candidate
+
+/** WorkManager clears progress on retry. Preserve the last displayed percent until a result exists. */
+internal class BatchProgressFloor {
+    private val observed = mutableMapOf<UUID, Int>()
+    fun progress(id: UUID, percent: Int, result: BatchResult? = null): ItemProgress {
+        if (result != null) {
+            observed.remove(id)
+            return ItemProgress(100, result)
+        }
+        val current = maxOf(observed[id] ?: 0, percent.coerceIn(0, 99))
+        if (current > 0) observed[id] = current
+        return ItemProgress(current)
+    }
+}
+
 internal data class LiveBatchItem(val id: UUID, val percent: Int, val phase: String)
 internal fun encodeLiveBatchItems(items: List<LiveBatchItem>): String = JSONArray().apply {
     items.forEach { put(JSONObject().put("id",it.id.toString()).put("percent",it.percent.coerceIn(0,99)).put("phase",it.phase)) }
@@ -71,6 +91,7 @@ internal fun sourceDisplayName(context: Context, uri: Uri): String = runCatching
 internal class BatchQueue(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("batch_queue", Context.MODE_PRIVATE)
     private val manager = WorkManager.getInstance(context.applicationContext)
+    private val display = BatchProgressFloor()
 
     fun focused(): BatchPlan? = prefs.getString("focused",null)?.let { id -> plan(id) }
     fun leaveResults() { prefs.edit().remove("focused").apply() }
@@ -134,7 +155,7 @@ internal class BatchQueue(context: Context) {
     )
 
     fun continuousProgress(item: BatchItem, info: WorkInfo?): ItemProgress {
-        result(item.id)?.let { return ItemProgress(100,it) }
+        result(item.id)?.let { return display.progress(item.id, 100, it) }
         val terminal = when (info?.state) {
             WorkInfo.State.CANCELLED -> BatchResult(BatchOutcome.CANCELLED,"Batch cancelled")
             WorkInfo.State.FAILED -> BatchResult(BatchOutcome.FAILED,
@@ -143,14 +164,13 @@ internal class BatchQueue(context: Context) {
             else -> null
         }
         if (terminal != null) {
-            finish(item.id,terminal)
-            return ItemProgress(100,terminal)
+            return display.progress(item.id, 100, storeResult(item.id, terminal, observer = true))
         }
         val live = info?.progress?.getString(KEY_ACTIVE_ITEMS)
         val percent = if (live != null) decodeLiveBatchItems(live).firstOrNull { it.id == item.id }?.percent ?: 0
             else if (info?.progress?.getString(KEY_ACTIVE_ITEM) == item.id.toString())
                 info.progress.getInt(CompilationWorker.KEY_PROGRESS_PERCENT,0) else 0
-        return ItemProgress(percent)
+        return display.progress(item.id, percent)
     }
 
     fun result(id: UUID): BatchResult? = prefs.getString("result:$id",null)?.let {
@@ -159,9 +179,17 @@ internal class BatchQueue(context: Context) {
     }
 
     fun finish(id: UUID, result: BatchResult) {
+        storeResult(id, result, observer = false)
+    }
+
+    private fun storeResult(id: UUID, candidate: BatchResult, observer: Boolean): BatchResult = synchronized(resultLock) {
+        val prior = result(id)
+        val result = resolveBatchResult(prior, candidate, observer)
+        if (result == prior) return@synchronized result
         val value = JSONObject().put("outcome",result.outcome.name).put("detail",result.detail)
             .put("checkScanArea", result.checkScanArea).toString()
         check(prefs.edit().putString("result:$id",value).commit()) { "Could not save the video result" }
+        result
     }
 
     fun outcome(data: Data): BatchResult = when {
@@ -176,17 +204,19 @@ internal class BatchQueue(context: Context) {
 
     fun progress(item: BatchItem, info: WorkInfo?): ItemProgress {
         val saved = result(item.id)
-        if (saved != null) return ItemProgress(100,saved)
+        if (saved != null) return display.progress(item.id, 100, saved)
         val terminal = when (info?.state) {
             WorkInfo.State.CANCELLED -> BatchResult(BatchOutcome.CANCELLED,"Cancelled")
             WorkInfo.State.FAILED, WorkInfo.State.SUCCEEDED -> outcome(info.outputData)
             else -> null
         }
-        if (terminal != null) finish(item.id,terminal)
-        return ItemProgress(info?.progress?.getInt(CompilationWorker.KEY_PROGRESS_PERCENT,0) ?: 0,terminal)
+        val resolved = terminal?.let { storeResult(item.id, it, observer = true) }
+        return display.progress(item.id, info?.progress?.getInt(CompilationWorker.KEY_PROGRESS_PERCENT,0) ?: 0, resolved)
     }
 
     companion object {
+        // The worker and Activity hold separate BatchQueue instances in the same process.
+        private val resultLock = Any()
         const val KEY_BATCH_ID = "compilationBatchId"
         const val KEY_CONTINUOUS_BATCH = "continuousBatch"
         const val KEY_ACTIVE_ITEM = "activeBatchItem"

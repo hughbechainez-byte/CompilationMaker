@@ -287,6 +287,9 @@ class MainActivity : AppCompatActivity() {
             menu.add(0, 4, 5, "Check for updates")
             menu.add(0, 5, 4, "View log")
             menu.add(0, 11, 6, "Version manager")
+            val showExperimental = profilePrefs.getBoolean("showExperimentalProfiles", false)
+            menu.add(0, 12, 7, if (showExperimental) "Hide experimental scans" else "Show experimental scans")
+                .isEnabled = !hasActiveCompilation()
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> editScanArea()
@@ -301,6 +304,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     10 -> offerCompletionDeletion()
                     11 -> openVersionManager()
+                    12 -> {
+                        profilePrefs.edit().putBoolean("showExperimentalProfiles", !showExperimental).apply()
+                        applyScanHistory(emptyList())
+                        refreshPersonalTimings()
+                    }
                 }
                 true
             }
@@ -441,6 +449,9 @@ class MainActivity : AppCompatActivity() {
         binding.versionManagerButton.setOnClickListener { openVersionManager() }
         binding.hybridExportSwitch.isChecked = profilePrefs.getBoolean("hybridExport",false)
         binding.hybridExportSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("hybridExport",v).apply(); if(v) binding.fastExportSwitch.isChecked=false; updateExportModeSummary(); refreshPersonalTimings() }
+        // Every selectable scan profile enables the index internally. Retain the legacy preference
+        // for saved jobs and historical comparisons, without presenting a switch that has no effect.
+        binding.indexedRefinementSwitch.visibility = View.GONE
         binding.indexedRefinementSwitch.isChecked = profilePrefs.getBoolean("indexed",false)
         binding.indexedRefinementSwitch.setOnCheckedChangeListener { _,v -> profilePrefs.edit().putBoolean("indexed",v).apply(); refreshPersonalTimings() }
         binding.fastExportSwitch.isChecked = profilePrefs.getBoolean("fastExport",false)
@@ -991,7 +1002,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateExportModeSummary() {
         binding.exportModeSummary.text = when {
             binding.hybridExportSwitch.isChecked -> "Hybrid trim can switch to standard encoding for incompatible cuts."
-            binding.fastExportSwitch.isChecked -> "Fast Export copies compatible video or re-encodes it when needed. Copied cuts may be approximate."
+            binding.fastExportSwitch.isChecked -> "Fast Export keeps exact cuts. It copies compatible video and re-encodes when needed."
             else -> "Standard export selected."
         }
     }
@@ -1086,7 +1097,10 @@ class MainActivity : AppCompatActivity() {
         val times = localTimingOrder(matched, { it.totalMs }, { it.profileId })
         val used = attemptedProfiles + history.map { it.profileId }
         val sampleCounts = matched.groupingBy { it.profileId }.eachCount()
-        checkpointProfiles = orderSelectorOptions(compilationScanProfiles().toList(), times) { it.scannerProfileId.orEmpty() }
+        val experimental = profilePrefs.getBoolean("showExperimentalProfiles", false)
+        checkpointProfiles = orderSelectorOptions(visibleScanProfiles(selectedId, experimental), times) {
+            it.scannerProfileId.orEmpty()
+        }
         val listener = scanSpeedSpinner.onItemSelectedListener
         scanSpeedSpinner.onItemSelectedListener = null
         scanSpeedSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item,
@@ -1101,9 +1115,11 @@ class MainActivity : AppCompatActivity() {
             else if (selectedInput && context.batch) "Personal order: similar first batch video; per-item scan + export"
             else if (selectedInput) "Personal order: similar selected video; scan + export"
             else "Personal order: last comparable job (${inputDurationLabel(context.workload.inputDurationBucket)} input; scan + export)"
-        binding.labReferenceHint.text = formatLabReference(ordinaryScanLabReference) { id ->
-            compilationScanProfiles().firstOrNull { it.scannerProfileId == id }?.label ?: id
-        } + ". All five matched the exact cuts in this test."
+        binding.labReferenceHint.text = if (experimental) {
+            formatLabReference(ordinaryScanLabReference) { id ->
+                compilationScanProfiles().firstOrNull { it.scannerProfileId == id }?.label ?: id
+            }
+        } else "Adaptive can reuse verified cuts for unchanged videos. Choose Rescan for a fresh check."
     }
 
     private fun inputDurationLabel(bucket: Int?) = when (bucket) {
@@ -2770,11 +2786,14 @@ internal data class ScanProfile(
 )
 
 internal fun compilationScanProfiles(): Array<ScanProfile> = arrayOf(
-    ScanProfile("Fast 30s · ROI reuse", 30_000L, ScanMode.StableCheckpoint, "FAST_REUSE"),
-    ScanProfile("Fast 30s", 30_000L, ScanMode.StableCheckpoint, "FAST"),
+    ScanProfile("Fast 30s · Adaptive", 30_000L, ScanMode.StableCheckpoint, "FAST_REUSE"),
+    ScanProfile("Fast 30s · Rescan", 30_000L, ScanMode.StableCheckpoint, "FAST"),
     ScanProfile("Turbo 45s · Experimental", 45_000L, ScanMode.StableCheckpoint, "FAST_TURBO_45"),
     ScanProfile("HyperFast 15s · Prototype",15_000L,ScanMode.StableCheckpoint,"HYPER_15"),
     ScanProfile("HyperFast 10s · Prototype",10_000L,ScanMode.StableCheckpoint,"HYPER_10")
 )
+
+internal fun visibleScanProfiles(savedId: String?, experimental: Boolean): List<ScanProfile> =
+    compilationScanProfiles().filter { experimental || it.frameStepMs == 30_000L || it.scannerProfileId == savedId }
 
 enum class ScanMode { StableCheckpoint, Experimental }

@@ -7,7 +7,8 @@ internal fun coarseLumaThumb(
     edge: Int = 16
 ): IntArray {
     require(width > 0 && height > 0 && edge > 0)
-    require(pixels.size == width * height)
+    // A recognizer can reuse scratch space from a larger frame. Never sample stale pixels.
+    require(width.toLong() * height <= pixels.size)
     val result = IntArray(edge * edge)
     for (y in 0 until edge) {
         val sampleY = y * height / edge
@@ -36,3 +37,11 @@ internal fun preOcrShouldSkip(
     current: IntArray,
     exactPresentationTime: Boolean
 ): Boolean = !exactPresentationTime && previous != null && meanAbsLumaDelta(previous, current) < 4
+
+/** A small high-contrast stroke can disappear in a 256-sample mean. Reject that case
+ * in FAST_REUSE and never carry a blank past a visibly changed thumbnail. */
+internal fun stableCoarseThumb(previous: IntArray?, current: IntArray, blank: Boolean): Boolean {
+    if (previous == null || previous.size != current.size) return false
+    if (blank) return previous.contentEquals(current)
+    return previous.indices.all { kotlin.math.abs(previous[it] - current[it]) < 64 }
+}

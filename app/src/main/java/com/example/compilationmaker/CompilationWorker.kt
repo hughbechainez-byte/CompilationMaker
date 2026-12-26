@@ -109,7 +109,16 @@ class CompilationWorker(
             val headroom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
             batchActiveLimit(lanes, pending.size, manager.isLowRamDevice || memory.lowMemory, headroom)
         }.getOrDefault(lanes)
-        val pipeline = BatchPipeline(lanes, limit, android.os.SystemClock::elapsedRealtime)
+        val pipeline = BatchPipeline(lanes, limit, sampleResources = {
+            val memory = ActivityManager.MemoryInfo()
+            (applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+            val runtime = Runtime.getRuntime()
+            val headroom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+            val thermal = if (Build.VERSION.SDK_INT >= 29) runCatching {
+                (applicationContext.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus
+            }.getOrNull() else null
+            BatchResources(memory.lowMemory, headroom, thermal)
+        }, now = android.os.SystemClock::elapsedRealtime)
         AppLog.i(applicationContext, "CompilationWorker", "[batch] $lanes scan lanes, $limit active items, one export at a time")
         var status = "interrupted"
         try {
@@ -131,6 +140,7 @@ class CompilationWorker(
                 }
                 val outcome = queue.outcome(data)
                 queue.finish(item.id, outcome)
+                slot.committed(outcome.outcome)
                 completeItem(progress)
                 outcome.outcome
             }
@@ -249,6 +259,12 @@ class CompilationWorker(
             ensureActive()
             benchmark.scanStarted()
             batchSlot?.beginScan()
+            // A fresh scan is always available through Fast 30s (rescan). Never short-circuit a
+            // request that can delete an original, or grant deletion eligibility to a cached job.
+            val cacheTicket = if (scannerProfileId == "FAST_REUSE" && scanMode == ScanMode.StableCheckpoint &&
+                !automation.options().autoDelete) {
+                benchmark.reusePolicy(scanWindow)?.let { VerifiedScanReuse.forMedia(applicationContext, sourceUri, it) }
+            } else null
             var scanResult = runScanWithMode(
                 workId = workId,
                 refinementLimit = refinementLimit,
@@ -256,7 +272,8 @@ class CompilationWorker(
                 scanWindow = scanWindow,
                 scanIntervalMs = checkpointIntervalMs,
                 scannerProfileId = scannerProfileId,
-                indexedRefinement = indexedRefinement
+                indexedRefinement = indexedRefinement,
+                cacheTicket = cacheTicket
             ) { state, message, percent ->
                 val phase = progressPhaseForState(state, scanMode)
                 setProgressCompat(progress, phase, message, percent, pipelineState = state)
@@ -286,7 +303,11 @@ class CompilationWorker(
                 }
             }
 
+            val reusedScan = cacheTicket?.used == true
+            batchSlot?.reusedScan = reusedScan
+            benchmark.scanCache(cacheTicket)
             benchmark.scanFinished(scanResult.reportPath, batchSlot?.endScan())
+            batchSlot?.recordDiagnostics(benchmark.scannerDiagnostics())
             if (!scanResult.success) {
                 throw scanResult.failure ?: IllegalStateException(scanResult.failureReason ?: "Scan failed")
             }
@@ -449,6 +470,7 @@ class CompilationWorker(
             } else {
                 CompilationPipelineState.SUCCEEDED
             }
+            if (!reusedScan && !fallbackUsed && !provisionalPreview) cacheTicket?.validate()
             val terminalPhase = if (provisionalPreview) "provisional_completed" else "completed"
             val completionMessage = decision.message
             val resultBuilder = androidx.work.Data.Builder()
@@ -500,7 +522,7 @@ class CompilationWorker(
                     outputPath = verifiedOutput.file.absolutePath,
                     outputUri = verifiedOutput.uri,
                     displayName = displayName,
-                    confirmed = !provisionalPreview && !experimentalTurbo
+                    confirmed = !provisionalPreview && !experimentalTurbo && !reusedScan
                 )
             }.onFailure { err ->
                 AppLog.w(
@@ -515,7 +537,7 @@ class CompilationWorker(
             val autoStatus = if (automation.options().autoSave) {
                 setProgressCompat(progress,"saving","Saving verified output to Movies",97,fallbackUsed,CompilationPipelineState.VERIFYING)
                 setForegroundCompat(progress,"saving","Saving verified output to Movies",97,fallbackUsed,CompilationPipelineState.VERIFYING)
-                val status = automation.finish(workId,sourceUri,verifiedOutput,format,!provisionalPreview && !experimentalTurbo,historyStore)
+                val status = automation.finish(workId,sourceUri,verifiedOutput,format,!provisionalPreview && !experimentalTurbo && !reusedScan,historyStore)
                 jobStore.update(workId) { it.copy(state=terminalState, progressPercent=100,
                     progressMessage=status, stage="succeeded") }
                 status
@@ -529,6 +551,10 @@ class CompilationWorker(
                     "provisional=${scanResult.provisionalTransitionCount} thread=${Thread.currentThread().name}"
             )
             benchmark.savingFinished(autoStatus)
+            if (!reusedScan && !fallbackUsed && terminalState == CompilationPipelineState.SUCCEEDED) {
+                cacheTicket?.commit()
+                benchmark.scanCache(cacheTicket)
+            }
             benchmark.terminal(terminalState.name,"completed")
             benchmark.success = true
             Result.success(resultBuilder.putAll(result)
@@ -594,10 +620,13 @@ class CompilationWorker(
         scanIntervalMs: Long,
         scannerProfileId: String?,
         indexedRefinement: Boolean = false,
+        cacheTicket: VerifiedScanReuse.Ticket? = null,
         progress: (CompilationPipelineState, String, Int) -> Unit
     ): ScanTaskResult = withContext(Dispatchers.IO) {
         return@withContext try {
-            val result = CanonicalScannerBridge(applicationContext,refinementLimit,indexedRefinement).scan(
+            val bridge = CanonicalScannerBridge(applicationContext, refinementLimit, indexedRefinement)
+            bridge.verifiedScan = cacheTicket
+            val result = bridge.scan(
                 sourceUri = sourceUri,
                 scanWindow = scanWindow,
                 requestedIntervalMs = scanIntervalMs,

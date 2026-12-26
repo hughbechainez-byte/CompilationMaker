@@ -11,6 +11,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 
+// withContext can discard a successful decoder return when cancellation wins the
+// dispatch back to the caller. Keep ownership on this side until delivery succeeds.
+internal suspend fun <T : AutoCloseable> readFrameOnIo(read: suspend () -> T?): T? {
+    var pending: T? = null
+    try {
+        withContext(Dispatchers.IO) { pending = read() }
+        return pending
+    } catch (failure: Throwable) {
+        pending?.close()
+        throw failure
+    }
+}
+
 class MediaRetrieverFrameSampler(
     context: Context,
     private val sourceUri: Uri
@@ -60,10 +73,10 @@ class MediaRetrieverFrameSampler(
         targetWidthPx: Int,
         exactPresentationTime: Boolean,
         keyframeOnly: Boolean
-    ): FrameSample? = withContext(Dispatchers.IO) {
+    ): FrameSample? = readFrameOnIo {
         val safeTimeMs = timeMs.coerceIn(0L, metadata.durationMs)
         if (exactPresentationTime && safeTimeMs !in enumeratedPresentationTimesMs) {
-            return@withContext null
+            return@readFrameOnIo null
         }
         val portraitRotation = metadata.rotationDegrees == 90 || metadata.rotationDegrees == 270
         val sourceWidth = if (portraitRotation) metadata.encodedHeight else metadata.encodedWidth
@@ -92,7 +105,7 @@ class MediaRetrieverFrameSampler(
                         addCodecDiagnostic(if (syncOnly) "filteredCheckpoints" else "filteredExactFrames")
                     }
                     if (exactPresentationTime) previousExactMs = safeTimeMs
-                    return@withContext decoded
+                    return@readFrameOnIo decoded
                 }
                 if (filtered) {
                     if (syncOnly) checkpointMisses++ else sparseMisses++
@@ -127,7 +140,7 @@ class MediaRetrieverFrameSampler(
             }
         }.getOrNull() ?: run {
             if (exactPresentationTime) previousExactMs = safeTimeMs
-            return@withContext null
+            return@readFrameOnIo null
         }
 
         if (exactPresentationTime) previousExactMs = safeTimeMs

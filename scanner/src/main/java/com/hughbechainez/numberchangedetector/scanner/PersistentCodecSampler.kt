@@ -38,6 +38,7 @@ internal class PersistentCodecSampler(context: Context, uri: Uri) : AutoCloseabl
             created.configure(format, null, null, 0)
             created.start()
             codec = created
+            increment("codecDecoderStarts")
         } catch (failure: Exception) {
             runCatching { created?.release() }
             extractor.release()
@@ -174,6 +175,7 @@ internal class PersistentCodecSampler(context: Context, uri: Uri) : AutoCloseabl
                             )
                         }
                     }
+                    if (info.size > 0 && info.presentationTimeUs < targetUs) increment("codecPrefixFrames")
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                         inputEos = true
                         return null
@@ -189,6 +191,7 @@ internal class PersistentCodecSampler(context: Context, uri: Uri) : AutoCloseabl
         }
 
         dirty = true
+        increment("codecFrameTimeouts")
         return null
     }
 

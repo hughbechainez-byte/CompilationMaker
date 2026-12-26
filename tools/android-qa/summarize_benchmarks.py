@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
@@ -28,6 +29,12 @@ def med(rows, field):
     return round(median(values), 3) if values else None
 
 
+def latency(rows, field):
+    values = sorted(r[field] for r in rows if isinstance(r.get(field), (int, float)) and r[field] >= 0)
+    return {"n": len(values), "median": median(values) if values else None,
+            "p95": values[math.ceil(.95 * len(values)) - 1] if values else None}
+
+
 def percent(n, d):
     return round(100 * n / d, 2) if d else None
 
@@ -36,13 +43,17 @@ def report(records):
     jobs = [row for row in records if "jobId" in row]
     batches = [row for row in records if row.get("recordType") == "batch_summary"]
     successes = [j for j in jobs if j.get("success") and j.get("outcome") == "SUCCEEDED"]
-    fresh = [j for j in successes if (j.get("finalExport") or {}).get("actualVideoMethod") != "verified_reuse"]
+    fresh = [j for j in successes if not j.get("reusedScan")
+             and (j.get("finalExport") or {}).get("actualVideoMethod") != "verified_reuse"]
     summary = {
         "jobOutcomes": Counter(j.get("outcome") or "unknown" for j in jobs),
         "noResultReasons": Counter(j.get("noResultReason") or "unknown" for j in jobs if j.get("outcome") == "no_results"),
         "batchOutcomes": Counter(b.get("status") or "unknown" for b in batches),
         "completedBatchThroughputX": [round(b["batchThroughput"], 3) for b in batches
                                       if b.get("status") == "completed" and b.get("batchThroughput") is not None],
+        "reusedScanSuccesses": sum(bool(j.get("reusedScan")) for j in successes),
+        "reusedOutputSuccesses": sum((j.get("finalExport") or {}).get("actualVideoMethod") == "verified_reuse"
+                                     for j in successes),
         "freshSuccesses": len(fresh),
         "freshMedianScanX": med(fresh, "scanThroughput"),
         "freshMedianEndToEndX": med(fresh, "endToEndThroughput"),
@@ -57,7 +68,7 @@ def report(records):
     }
     for profile in sorted({j.get("profile") or "unknown" for j in jobs}):
         scans = [j for j in jobs if (j.get("profile") or "unknown") == profile
-                 and j.get("outcome") in ("SUCCEEDED", "no_results") and j.get("scannerDiagnostics")]
+                 and not j.get("reusedScan") and j.get("outcome") in ("SUCCEEDED", "no_results") and j.get("scannerDiagnostics")]
         successful = [j for j in fresh if (j.get("profile") or "unknown") == profile]
         if not scans and not successful:
             continue
@@ -69,6 +80,8 @@ def report(records):
             "freshSuccesses": len(successful),
             "freshMedianScanX": med(successful, "scanThroughput"),
             "freshMedianEndToEndX": med(successful, "endToEndThroughput"),
+            "freshLatencyMs": {k: latency(successful, k) for k in
+                               ("scanAndRefineMs", "exportQueueMs", "exportMs", "totalMs")},
             "completedScansWithDiagnostics": len(scans),
             "ocrCalls": sum(j.get("ocrCallCount", 0) for j in scans),
             "forwardFills": total["refinementForwardFills"],
@@ -80,6 +93,9 @@ def report(records):
                 "ocrWorkMs", "ocrGateWaitMs", "ocrRawTaskMs", "ocrThresholdTaskMs", "ocrExtraInferences",
                 "ocrRequestsCompleted", "frameFetchWorkMs", "refinementWallMs", "refinementForwardFillsAvoided",
                 "refinementDeferredWindows", "refinementDeferredDrains", "unreadableCounterProbes",
+                "ocrCoarseRequests", "ocrBinaryRequests", "ocrRetryRequests", "ocrConfirmationRequests",
+                "ocrCoarseInferences", "ocrBinaryInferences", "ocrRetryInferences", "ocrConfirmationInferences",
+                "exactPixelHits", "coarsePixelHits", "coarseShapeHits", "thresholdMemoChecks", "thresholdMemoHits",
                 "unreadableCounterRetries", "unreadableCounterRecovered",
             ) if k in total},
         }

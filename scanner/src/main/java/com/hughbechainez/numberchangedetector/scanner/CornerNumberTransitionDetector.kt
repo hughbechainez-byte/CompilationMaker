@@ -22,6 +22,8 @@ class CornerNumberTransitionDetector(
     private val recognizerFactory: () -> DigitRecognizer = { MlKitDigitRecognizer() }
 ) : TransitionDetector {
 
+    private enum class OcrStage { Coarse, Binary, Confirmation, Retry }
+
     private data class RecognitionLane(
         val sampler: FrameSampler,
         val recognizer: DigitRecognizer,
@@ -32,6 +34,9 @@ class CornerNumberTransitionDetector(
         val pixels: RoiRecognitionCache = RoiRecognitionCache(),
         val independentReads: Boolean = false
     ) {
+        var adaptiveOverlays = CoarseOverlayCache(.75f)
+        val shadow = NumericTemplateShadow()
+        val thresholdMemo = ThresholdMemo()
         var lastCoarseThumb: IntArray? = null
         var lastCoarseEvidence: DigitEvidence? = null
         var lastCoarseWidth: Int = 0
@@ -56,7 +61,11 @@ class CornerNumberTransitionDetector(
         val reusedCrops = AtomicInteger(0)
         val coarseOverlays = CoarseOverlayCache()
         val telemetry=java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.atomic.AtomicLong>()
-        fun count(key:String,value:Long=1L) { telemetry.computeIfAbsent(key) { java.util.concurrent.atomic.AtomicLong() }.addAndGet(value) }
+        val latencies = ScanLatency()
+        fun count(key: String, value: Long = 1L) {
+            telemetry.computeIfAbsent(key) { java.util.concurrent.atomic.AtomicLong() }.addAndGet(value)
+            latencies.record(key, value)
+        }
         fun now()=android.os.SystemClock.elapsedRealtime()
         count("requestedParallelLanes",request.maxParallelRefinements.toLong())
         count("coarseWidthPx",request.targetFrameWidthPx.toLong())
@@ -65,6 +74,8 @@ class CornerNumberTransitionDetector(
         val reusePixels = request.profile == ScanProfile.FAST_REUSE || turbo45
         val singleLaneFast = isSingleLaneIndexedFast(request.profile, request.indexedRefinement, request.maxParallelRefinements)
         val roi = request.roi.normalized()
+
+        fun pixelCache() = RoiRecognitionCache(if (request.profile == ScanProfile.FAST_REUSE) 16 else 4)
 
         fun configureSampler(sampler: FrameSampler) {
             if (request.indexedRefinement) sampler.enableIndexedRefinement()
@@ -77,7 +88,7 @@ class CornerNumberTransitionDetector(
         fun ScanLaneResources.openLane(width: Int): RecognitionLane {
             val sampler = own(samplerFactory(request.sourceUri))
             configureSampler(sampler)
-            return RecognitionLane(sampler, own(recognizerFactory()), width)
+            return RecognitionLane(sampler, own(recognizerFactory()), width, pixels = pixelCache())
         }
 
         fun ScanLaneResources.withBaseLane(base: RecognitionLane, size: Int) =
@@ -104,7 +115,8 @@ class CornerNumberTransitionDetector(
                 val primaryLane = RecognitionLane(
                     sampler = sampler,
                     recognizer = recognizer,
-                    targetFrameWidthPx = request.targetFrameWidthPx
+                    targetFrameWidthPx = request.targetFrameWidthPx,
+                    pixels = pixelCache()
                 )
 
                 suspend fun fetchFrame(
@@ -157,9 +169,12 @@ class CornerNumberTransitionDetector(
                     aggressive: Boolean,
                     prefetchedFrame: FrameSample? = null,
                     lookahead: CoarseLookahead<FrameSample>? = null,
-                    nextCheckpointMs: Long? = null
+                    nextCheckpointMs: Long? = null,
+                    stage: OcrStage = OcrStage.Coarse
                 ): DigitEvidence {
                     currentCoroutineContext().ensureActive()
+                    val currentStage = if (lane.independentReads) OcrStage.Retry else stage
+                    count("ocr${currentStage}Probes")
                     val safeTime = timeMs.coerceIn(0L, metadata.durationMs)
                     val cache = if (exactPresentationTime) lane.exactCache else lane.coarseCache
                     val cached = cache[safeTime]
@@ -264,6 +279,17 @@ class CornerNumberTransitionDetector(
                             val fastExact = singleLaneFast && lane === primaryLane && exactPresentationTime &&
                                 frame.roiAlreadyApplied && frame.provider == "mediaCodec" &&
                                 frame.presentationTimeMs == safeTime
+                            val adaptive = request.profile == ScanProfile.FAST_REUSE && !lane.independentReads
+                            // A retry must not repeat a cached answer from the failed attempt.
+                            val reuseRead = reusePixels && !lane.independentReads && (!adaptive || currentStage != OcrStage.Retry)
+                            if (adaptive && lane.pixels.bindReader(frame.provider, exactPresentationTime)) {
+                                lane.adaptiveOverlays = CoarseOverlayCache(.75f)
+                                lane.lastCoarseThumb = null
+                                lane.lastCoarseEvidence = null
+                                lane.shadow.reset()
+                                lane.thresholdMemo.reset()
+                            }
+                            val overlays = if (adaptive) lane.adaptiveOverlays else coarseOverlays
                             if (fastExact) {
                                 count("fastExactRoiChecks")
                                 val hit = lane.pixels.match(cropped, aggressive)
@@ -275,14 +301,22 @@ class CornerNumberTransitionDetector(
                                 }
                             }
                             var shape: CoarseOverlayCache.Shape? = null
-                            if (reusePixels && !lane.independentReads) {
+                            if (reuseRead) {
                                 val samePixels = lane.pixels.match(cropped, aggressive)
+                                    ?.takeIf { !adaptive || it.mayReuseRoi(exactPresentationTime, frame.presentationTimeMs, safeTime) }
                                 if (samePixels == null && !exactPresentationTime) {
-                                    shape = lane.pixels.currentShape(coarseOverlays)
+                                    shape = lane.pixels.currentShape(overlays)
                                 }
-                                val previous = samePixels ?: coarseOverlays.match(shape)
+                                val previous = samePixels ?: overlays.match(shape)?.takeIf {
+                                    !adaptive || it.mayReuseRoi(false, null, safeTime)
+                                }
 
                                 if (previous != null) {
+                                    count(when {
+                                        samePixels == null -> "coarseShapeHits"
+                                        exactPresentationTime -> "exactPixelHits"
+                                        else -> "coarsePixelHits"
+                                    })
                                     reusedCrops.incrementAndGet()
                                     return previous.copy(
                                         requestedTimeMs = safeTime,
@@ -300,7 +334,7 @@ class CornerNumberTransitionDetector(
                             count("preprocessWorkMs",now()-prepareStarted)
                             try {
                                 var currentCoarseThumb: IntArray? = null
-                                if (!exactPresentationTime && !lane.independentReads) {
+                                if (!exactPresentationTime && !lane.independentReads && (!adaptive || reuseRead)) {
                                     val pixelCount = prepared.width * prepared.height
                                     if (lane.coarsePixelBuffer.size != pixelCount) {
                                         lane.coarsePixelBuffer = IntArray(pixelCount)
@@ -330,7 +364,11 @@ class CornerNumberTransitionDetector(
                                             status != DigitRecognitionStatus.INVALID_FRAME
                                     } == true
                                     val previousThumb = lane.lastCoarseThumb
-                                    if (previousCanGate && preOcrShouldSkip(previousThumb, currentCoarseThumb, false)) {
+                                    if (previousCanGate &&
+                                        preOcrShouldSkip(previousThumb, currentCoarseThumb, false) &&
+                                        (!adaptive || (previousEvidence?.mayReuseRoi(false, null, safeTime) == true &&
+                                            stableCoarseThumb(previousThumb, currentCoarseThumb, previousEvidence.parsedNumber == null)))
+                                    ) {
                                         count("preOcrGateSkips")
                                         if (aggressive) lane.aggressiveSatisfied += safeTime
                                         return previousEvidence!!.copy(
@@ -366,16 +404,25 @@ class CornerNumberTransitionDetector(
                                     lookahead.start(nextCheckpointMs)
                                     count("coarseReadsStartedAhead")
                                 }
+                                val thresholdRequest = if (adaptive && aggressive &&
+                                    (currentStage == OcrStage.Coarse || currentStage == OcrStage.Binary) &&
+                                    (!exactPresentationTime || frame.presentationTimeMs == safeTime)
+                                ) ThresholdMemo.Request(lane.thresholdMemo, safeTime, frame.provider, exactPresentationTime)
+                                else null
+                                count("ocr${currentStage}Requests")
                                 val recognition = trackOcrRequest(
                                     readInferenceCount = { lane.recognizer.inferenceCount },
-                                    addInferenceCount = { ocrInferences.addAndGet(it) },
+                                    addInferenceCount = {
+                                        ocrInferences.addAndGet(it)
+                                        count("ocr${currentStage}Inferences", it.toLong())
+                                    },
                                     nowMs = ::now,
                                     count = ::count
                                 ) {
                                     try {
                                         val backend = lane.recognizer
                                         if (backend is MlKitDigitRecognizer) {
-                                            backend.recognizeMeasured(prepared, aggressive, ::count)
+                                            backend.recognizeMeasured(prepared, aggressive, ::count, thresholdRequest)
                                         } else backend.recognize(prepared, aggressive)
                                     } finally {
                                         (lane.recognizer as? MlKitDigitRecognizer)?.awaitIdle()
@@ -413,9 +460,15 @@ class CornerNumberTransitionDetector(
                                         if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
                                     }
                                     if (fastExact && it.canMemoizeFastExact()) lane.pixels.remember(it)
-                                    if (reusePixels && !lane.independentReads) {
-                                        lane.pixels.remember(it)
-                                        coarseOverlays.observe(shape, it)
+                                    if (reuseRead) {
+                                        if (adaptive && recognition.branch != "verified-threshold") {
+                                            lane.pixels.recordShadow(lane.shadow, it, ::count)
+                                        }
+                                        if (!adaptive || it.mayReuseRoi(exactPresentationTime, frame.presentationTimeMs, safeTime)) {
+                                            lane.pixels.remember(it)
+                                        }
+                                        // A memo hit cannot independently promote another classifier.
+                                        if (it.branch != "verified-threshold") overlays.observe(shape, it)
                                     }
                                 }
                             } finally {
@@ -448,7 +501,8 @@ class CornerNumberTransitionDetector(
                     count("coarseScheduledSamples",times.size.toLong())
                     if (times.isEmpty()) return emptyList()
                     val laneCount = if (lane.independentReads) 1 else laneCountForCheckpoints(times.size, request.maxParallelRefinements)
-                    val overlap = singleLaneFast && times.size >= 3 && request.useKeyframeCoarseSeeking
+                    val overlap = !lane.independentReads && times.size >= 3 && request.useKeyframeCoarseSeeking &&
+                        allowCoarseLookahead(request.profile, request.indexedRefinement, request.maxParallelRefinements)
                     val completed = AtomicInteger(0)
                     return ScanLaneResources().use { resources ->
                         val lanes = resources.withBaseLane(lane, laneCount)
@@ -468,7 +522,8 @@ class CornerNumberTransitionDetector(
                                                 exactPresentationTime = false,
                                                 aggressive = true,
                                                 lookahead = lookahead,
-                                                nextCheckpointMs = times.getOrNull(index + laneCount)
+                                                nextCheckpointMs = times.getOrNull(index + laneCount),
+                                                stage = if (lane === primaryLane) OcrStage.Coarse else OcrStage.Retry
                                             )
                                             val done = completed.incrementAndGet()
                                             onProgress(
@@ -520,8 +575,9 @@ class CornerNumberTransitionDetector(
                             bracket = bracket,
                             sampler = lane.sampler,
                             durationMs = metadata.durationMs,
-                            recognize = { timeMs, exact, aggressive, prefetched ->
-                                recognizeWithLane(lane, timeMs, exact, aggressive, prefetched)
+                            recognize = { timeMs, exact, aggressive, prefetched, stage ->
+                                recognizeWithLane(lane, timeMs, exact, aggressive, prefetched,
+                                    stage = if (baseLane === primaryLane) stage else OcrStage.Retry)
                             },
                             emitCore = ::emitCore,
                             countMetric = ::count,
@@ -831,7 +887,7 @@ class CornerNumberTransitionDetector(
                     }
                 }
 
-                if (singleLaneFast) {
+                if (singleLaneFast || request.profile == ScanProfile.FAST_REUSE) {
                     count("nonSequentialSixNineBrackets", finalBrackets.count {
                         isSixNineJump(it.fromNumber, it.toNumber)
                     }.toLong())
@@ -851,7 +907,7 @@ class CornerNumberTransitionDetector(
                     confirmedTransitionCount = marks.size,
                     videoToWallSpeed = if (wallMs > 0L) metadata.durationMs.toFloat() / wallMs else 0f,
                     reusedRoiCount = reusedCrops.get(),
-                    diagnosticMetrics = telemetry.mapValues { it.value.get() }
+                    diagnosticMetrics = telemetry.mapValues { it.value.get() } + latencies.snapshot()
                 )
                 onProgress(DetectionProgress("completed", "Found ${marks.size} transitions", 100))
                 return TransitionDetectionResult(
@@ -873,7 +929,7 @@ class CornerNumberTransitionDetector(
         bracket: TransitionBracket,
         sampler: FrameSampler,
         durationMs: Long,
-        recognize: suspend (Long, Boolean, Boolean, FrameSample?) -> DigitEvidence,
+        recognize: suspend (Long, Boolean, Boolean, FrameSample?, OcrStage) -> DigitEvidence,
         targetFrameWidthPx: Int,
         emitCore: suspend (CoreActivityEvent) -> Unit,
         countMetric: (String, Long) -> Unit,
@@ -959,7 +1015,9 @@ class CornerNumberTransitionDetector(
                         ?.consumeCodecDiagnosticMetrics()
                         ?.forEach { (key, value) -> countMetric(key, value) }
                 }
-                if (frame != null) {
+                if (frame == null) {
+                    countMetric("refinementForwardFillMisses", 1L)
+                } else {
                     prefetchedFrames[time] = frame
                     countMetric("refinementForwardFills", 1L)
                     countMetric(if (frame.provider == "mediaCodec") "mediaCodecFrames" else "retrieverFrames", 1L)
@@ -970,6 +1028,7 @@ class CornerNumberTransitionDetector(
             }
         }
         val boundaryProbes = BoundaryProbeMemo<Long>(bracket.toNumber)
+        var confirming = false
         suspend fun valueAt(index: Int): BoundaryRead? {
             val time = sampleTimes[index]
             return boundaryProbes.probe(time) { attempt ->
@@ -993,7 +1052,12 @@ class CornerNumberTransitionDetector(
                 // Keep ownership in the map until the recognizer has accepted the frame.
                 // Cancellation during a progress callback still reaches the bracket cleanup.
                 val supplied = if (attempt == 0) prefetchedFrames[time] else null
-                val evidence = recognize(time, true, true, supplied)
+                val stage = when {
+                    attempt > 0 -> OcrStage.Retry
+                    confirming -> OcrStage.Confirmation
+                    else -> OcrStage.Binary
+                }
+                val evidence = recognize(time, true, true, supplied, stage)
                 if (supplied != null) prefetchedFrames.remove(time)
                 if (exactProbeCacheable(evidence.status)) observed[time] = evidence
                 emitCore(
@@ -1047,6 +1111,7 @@ class CornerNumberTransitionDetector(
                     }
                 },
                 beforeConfirmationProbe = { index, range ->
+                    confirming = true
                     emitCore(
                         CoreActivityEvent(
                             CoreActivityStage.PTS_CONFIRMATION,
