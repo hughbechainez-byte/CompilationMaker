@@ -279,7 +279,7 @@ class BatchScanRegressionTest {
         }
     }
 
-    @Test fun compareScanTimeAndExactCuts() = runBlocking {
+    @Test fun compareScanTimeAndExactCuts(): Unit = runBlocking {
         val source = video("Batch_Match.mp4")
         val bridge = CanonicalScannerBridge(ctx)
         var reference: List<Long>? = null
