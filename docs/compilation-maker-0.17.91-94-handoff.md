@@ -1,5 +1,7 @@
 # CompilationMaker engineering handoff for 0.17.91 through 0.17.94
 
+> **Release status, December 26, 2026** — The four milestones shipped together in [0.17.94](https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.94), code 100. Resume from the [release evidence and next assignment](most-recent-android-qa.md#first-unresolved-issue-and-next-agent). The earlier plan below remains a record of proposed experiments. Numeric matching is diagnostic only, partial GOP splicing is confined to instrumentation, and the Pixel throughput targets are unverified.
+
 **Starting point** — [0.17.90, version code 96](https://github.com/hughbechainez-byte/CompilationMaker/commit/632ff2f902c50a864bb43378c33bee3c6eb1670b). Start each release from the current default branch. Read [agent instructions](../AGENTS.md), the [latest Android QA evidence](most-recent-android-qa.md) and [product specification](implementation-plan.md). This is a proposed release sequence. Treat the numerical goals below as experiments and acceptance criteria, never as measured gains.
 
 **Product goal** — Keep one simple workflow for accurate counter detection and fast MP4 creation. Preserve the selected scan area, the exact 10 seconds before and 30 seconds after each confirmed change, clamping and overlap merging, cancellation, background jobs, PiP, output verification, and save and deletion settings. A performance change must never loosen automatic deletion eligibility.
