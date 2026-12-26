@@ -1,11 +1,17 @@
 {
-  "version": "v0.17.90",
-  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.90",
+  "version": "v0.17.94",
+  "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.94",
   "apk": {
-    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.90/CompilationMaker-v0.17.90.apk"
+    "url": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.94/CompilationMaker-v0.17.94.apk"
   },
-  "notes": "Fast 30s ROI reuse avoids unnecessary frame reads during single-lane refinement. If every counter reading is blank or unreadable, the scanner checks up to six higher-resolution samples before deciding whether to retry. Fast Export can copy compatible H.264 video when every cut lands exactly on a keyframe. Other cuts use the exact renderer. Benchmarks now break down OCR work, scan and export overlap, queue delays and interrupted jobs.",
+  "notes": "Fast 30s now offers Adaptive and Rescan. Adaptive can reuse confirmed cuts from unchanged local videos for up to 30 minutes while the app stays in memory. Rescan always runs a fresh scan. Find older modes under Show experimental scans. Batch jobs delay new scans during memory, heat or export pressure. Fast and Hybrid export check keyframes and encoder compatibility to avoid unnecessary work while preserving cut times. Benchmarks separate reused work from fresh results and show OCR retries, queue delays and actual video copying.",
   "updates": [
+    {
+      "version": "v0.17.94",
+      "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.94",
+      "apkUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/download/v0.17.94/CompilationMaker-v0.17.94.apk",
+      "notes": "Fast 30s now offers Adaptive and Rescan. Adaptive can reuse confirmed cuts from unchanged local videos for up to 30 minutes while the app stays in memory. Rescan always runs a fresh scan. Find older modes under Show experimental scans. Batch jobs delay new scans during memory, heat or export pressure. Fast and Hybrid export check keyframes and encoder compatibility to avoid unnecessary work while preserving cut times. Benchmarks separate reused work from fresh results and show OCR retries, queue delays and actual video copying."
+    },
     {
       "version": "v0.17.90",
       "releaseUrl": "https://github.com/hughbechainez-byte/CompilationMaker/releases/tag/v0.17.90",
