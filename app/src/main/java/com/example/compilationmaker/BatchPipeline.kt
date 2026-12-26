@@ -120,6 +120,7 @@ internal class BatchPipeline(
     private var delayedAdmissions = 0
     private var admissionWaitMs = 0L
     private val exportWaits = ArrayList<Long>()
+    private var reusedOutputItems = 0
     private var reusedScanItems = 0
     private var reusedScanSourceMs = 0L
     private var reusedScanWorkMs = 0L
@@ -157,6 +158,7 @@ internal class BatchPipeline(
         private var queuedAt: Long? = null
         private var hasScanPermit = true
         var scannedDurationMs: Long = 0L
+        var reusedOutput = false
         var reusedScan = false
         private var committed: BatchOutcome? = null
 
@@ -252,6 +254,7 @@ internal class BatchPipeline(
                 if (hasScanPermit) scanning--
                 if (outcome != null) {
                     outcomes[outcome.ordinal]++
+                    if (reusedOutput) reusedOutputItems++
                     if (reusedScan) {
                         reusedScanItems++
                         reusedScanSourceMs += scannedDurationMs
@@ -374,6 +377,7 @@ internal class BatchPipeline(
             .put("renderBacklogSamples", admission.backlogSamples)
             .put("peakActiveOcrRequestsPerJob", peakActiveOcrRequestsPerJob)
             .put("codecDecoderStarts", codecDecoderStarts).put("slowOcrScans", slowOcrScans)
+            .put("reusedOutputItems", reusedOutputItems)
             .put("reusedScanItems", reusedScanItems).put("reusedScanSourceMs", reusedScanSourceMs)
             .put("reusedScanWorkMs", reusedScanWorkMs)
             .put("scanLanes", scanLanes).put("activeLimit", activeLimit)
@@ -384,7 +388,7 @@ internal class BatchPipeline(
                 if (wall > 0L) {
                     put("finishedItemsPerMinute", finished * 60_000.0 / wall)
                     put("savedItemsPerMinute", saved * 60_000.0 / wall)
-                    if (scanned > 0 && reusedScanItems == 0) put("batchThroughput", sourceMs.toDouble() / wall)
+                    if (scanned > 0 && reusedScanItems == 0 && reusedOutputItems == 0) put("batchThroughput", sourceMs.toDouble() / wall)
                     if (scanned + reusedScanItems > 0) {
                         put("inclusiveBatchThroughput", (sourceMs + reusedScanSourceMs).toDouble() / wall)
                     }

@@ -123,6 +123,10 @@ class BatchScanRegressionTest {
         val original = settings.options()
         val ui = ctx.getSharedPreferences("completion_ui",android.content.Context.MODE_PRIVATE)
         val originalExpanded = ui.getBoolean("expanded",true)
+        val options = ctx.getSharedPreferences("scan_options", 0)
+        val wasShown = options.getBoolean("showExperimentalProfiles", false)
+        val originalProfile = options.getString("profile", null)
+        options.edit().putBoolean("showExperimentalProfiles", false).putString("profile", "FAST_REUSE").commit()
         settings.setOptions(CompletionOptions())
         ui.edit().putBoolean("expanded",true).commit()
         try {
@@ -132,7 +136,12 @@ class BatchScanRegressionTest {
                 onView(withId(R.id.updateShortcut)).check(matches(isDisplayed()))
                 onView(withId(R.id.menuButton)).perform(click())
                 onView(withText("Change scan area")).check(matches(isDisplayed()))
-                androidx.test.espresso.Espresso.pressBack()
+                scenario.onActivity { activity ->
+                    val spinner = activity.findViewById<android.widget.Spinner>(R.id.scanSpeedPicker)
+                    assertEquals(2, spinner.adapter.count)
+                    assertTrue(spinner.selectedItem.toString().startsWith("Fast 30s · Adaptive"))
+                }
+                onView(withText("Show experimental scans")).perform(click())
                 scenario.onActivity { activity ->
                     val spinner = activity.findViewById<android.widget.Spinner>(R.id.scanSpeedPicker)
                     assertEquals(5,spinner.adapter.count)
@@ -166,6 +175,7 @@ class BatchScanRegressionTest {
             }
         } finally {
             settings.setOptions(original)
+            options.edit().putBoolean("showExperimentalProfiles", wasShown).putString("profile", originalProfile).commit()
             ui.edit().putBoolean("expanded",originalExpanded).commit()
         }
     }
@@ -253,7 +263,7 @@ class BatchScanRegressionTest {
                         hint = activity.findViewById<TextView>(R.id.personalTimingHint).text.toString()
                     }
                     val sameProfile = profilePrefs.getString("profile", null) == "FAST" &&
-                        selected.startsWith("Fast 30s") && !selected.contains("ROI reuse")
+                        selected.startsWith("Fast 30s · Rescan")
                     sameProfile && (!comparable || selected.contains("median"))
                 }
                 if (!comparable) {

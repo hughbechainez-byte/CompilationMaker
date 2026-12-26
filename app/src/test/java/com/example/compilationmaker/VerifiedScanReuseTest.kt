@@ -1,5 +1,9 @@
 package com.example.compilationmaker
 
+import com.hughbechainez.numberchangedetector.scanner.generateCheckpointTimestamps
+import com.hughbechainez.numberchangedetector.scanner.DigitEvidence
+import com.hughbechainez.numberchangedetector.scanner.DigitRecognitionStatus
+import com.hughbechainez.numberchangedetector.scanner.StatePoint
 import com.hughbechainez.numberchangedetector.scanner.ScanMetrics
 import com.hughbechainez.numberchangedetector.scanner.ScanProfile as Profile
 import com.hughbechainez.numberchangedetector.scanner.ScanWindow as Window
@@ -23,11 +27,20 @@ class VerifiedScanReuseTest {
     private val policy = VerifiedScanReuse.Policy(ScanWindow(0f, .8f, .1f, .2f), 130_000L, 0, 100)
     private val marks = listOf(TransitionMark(30_000L, 30_000L, null, 1, .94f, evidence = emptyList()),
         TransitionMark(75_000L, 75_000L, 1, 2, .98f, evidence = emptyList()))
+    private val checkpoints = generateCheckpointTimestamps(policy.durationMs, policy.intervalMs).map { at ->
+        val number = when {
+            at < 30_000 -> null
+            at < 75_000 -> 1
+            else -> 2
+        }
+        val status = if (number == null) DigitRecognitionStatus.NO_TEXT else DigitRecognitionStatus.PARSED
+        StatePoint(at, number, DigitEvidence(at, at, number, number?.toString().orEmpty(), .96f, "raw", status, 45))
+    }
     private val scan = TransitionDetectionResult(
         sourceUri = source.uri, videoDurationMs = policy.durationMs,
         roi = Window(0f, .8f, .1f, .2f).normalized(), profile = Profile.FAST_REUSE,
-        transitions = marks, checkpoints = emptyList(), warnings = emptyList(),
-        metrics = ScanMetrics("test", 10_000, 5, 15, 10, 2, 2, 13f)
+        transitions = marks, checkpoints = checkpoints, warnings = emptyList(),
+        metrics = ScanMetrics("test", 10_000, checkpoints.size, 15, 10, 2, 2, 13f)
     )
     private suspend fun ticket(p: VerifiedScanReuse.Policy = policy) = checkNotNull(cache.prepare(source, p))
     private suspend fun record() {
@@ -92,6 +105,26 @@ class VerifiedScanReuseTest {
             scan.copy(metrics = scan.metrics.copy(wallClockMs = 10)))) {
             val t = ticket()
             t.stage(invalid)
+            t.commit()
+            assertFalse(t.recorded)
+        }
+        assertNull(ticket().read())
+    }
+
+    @Test fun missingFailedOrAmbiguousCheckpointsCannotQualify(): Unit = runBlocking {
+        val bad = listOf(DigitRecognitionStatus.TIMEOUT, DigitRecognitionStatus.OCR_FAILURE,
+            DigitRecognitionStatus.INVALID_FRAME, DigitRecognitionStatus.NO_VALID_INTEGER)
+        val invalid = bad.map { status ->
+            val point = checkpoints.first()
+            scan.copy(checkpoints = listOf(point.copy(evidence = point.evidence!!.copy(status = status))) + checkpoints.drop(1))
+        } + listOf(scan.copy(checkpoints = checkpoints.dropLast(1)),
+            scan.copy(checkpoints = checkpoints.dropLast(1), metrics = scan.metrics.copy(checkpointCount = checkpoints.size - 1)),
+            scan.copy(checkpoints = checkpoints.map { it.copy(evidence = null) }),
+            scan.copy(metrics = scan.metrics.copy(diagnosticMetrics = mapOf("missingFrames" to 1L))),
+            scan.copy(metrics = scan.metrics.copy(diagnosticMetrics = mapOf("ambiguousSixNineMarks" to 1L))))
+        for (result in invalid) {
+            val t = ticket()
+            t.stage(result)
             t.commit()
             assertFalse(t.recorded)
         }

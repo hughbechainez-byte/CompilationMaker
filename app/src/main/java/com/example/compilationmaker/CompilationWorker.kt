@@ -431,6 +431,7 @@ class CompilationWorker(
             }
             }
             benchmark.exportFinished(renderedOutput)
+            batchSlot?.reusedOutput = benchmark.reusedOutput()
             outputForCleanup = renderedOutput.file
 
             setProgressCompat(progress, "verify", "Verifying compilation output", 96, fallbackUsed)

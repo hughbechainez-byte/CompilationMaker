@@ -40,12 +40,12 @@ class VideoCompilationEndToEndTest {
 
     @Test
     fun originalThirtySecondScanExportsVideoA() {
-        runVideoAFlow("Fast 30s")
+        runVideoAFlow("Fast 30s · Rescan")
     }
 
     @Test
     fun roiReuseScanExportsVideoA() {
-        runVideoAFlow("Fast 30s · ROI reuse")
+        runVideoAFlow("Fast 30s · Adaptive")
     }
 
     private fun runVideoAFlow(scanProfileLabel: String) {
@@ -65,10 +65,7 @@ class VideoCompilationEndToEndTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             onView(withId(R.id.selectButton)).perform(click())
             onView(withId(R.id.scanSpeedPicker)).perform(scrollTo(), click())
-            val matchingLabel = org.hamcrest.Matchers.startsWith("$scanProfileLabel · ")
-            val choice = if (scanProfileLabel == "Fast 30s") org.hamcrest.Matchers.allOf(
-                matchingLabel, org.hamcrest.Matchers.not(org.hamcrest.Matchers.startsWith("Fast 30s · ROI reuse"))
-            ) else matchingLabel
+            val choice = org.hamcrest.Matchers.startsWith("$scanProfileLabel · ")
             onData(allOf(instanceOf(String::class.java), choice)).perform(click())
             onView(withId(R.id.processButton)).perform(scrollTo(), click())
         }

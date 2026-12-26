@@ -203,6 +203,7 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     fun exportQueued(){queued=SystemClock.elapsedRealtime();snapshot("exportQueued")}
     fun exportStarted(){exporting=SystemClock.elapsedRealtime();safely { data.put("exportQueueMs",exporting-queued) };snapshot("exportStarted")}
     fun exportEvent(event:JSONObject)=safely { attempts.put(event) }
+    fun reusedOutput() = data.optJSONObject("finalExport")?.optString("actualVideoMethod") == "verified_reuse"
     fun exportFinished(output:VerifiedCompilationOutput)=safely {
         val finalExport = ExportTelemetry.verifiedFinal(attempts)
         if (finalExport != null) data.put("finalExport", finalExport)
@@ -248,8 +249,7 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
         // Confirmed, verified output only: preview/provisional, cancellation, and failure don't rank.
         if (!success || data.optString("outcome") != "SUCCEEDED" || data.optString("terminalStage") != "completed") return
         // Retain this run in the raw benchmark without ranking a file copy as an encode.
-        if (data.optBoolean("reusedScan") ||
-            data.optJSONObject("finalExport")?.optString("actualVideoMethod") == "verified_reuse") return
+        if (data.optBoolean("reusedScan") || reusedOutput()) return
         val verifiedDuration = verifiedOutputDurationForHistory ?: return
         val scan = data.optLong("scanAndRefineMs")
         val export = data.optLong("exportMs")

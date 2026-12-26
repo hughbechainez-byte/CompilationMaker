@@ -169,8 +169,8 @@ internal fun canonicalProfileFor(
 }
 
 internal fun canonicalProfileLabel(profile: DetectorScanProfile): String = when (profile) {
-    DetectorScanProfile.FAST -> "Fast 30s"
-    DetectorScanProfile.FAST_REUSE -> "Fast 30s · ROI reuse"
+    DetectorScanProfile.FAST -> "Fast 30s · Rescan"
+    DetectorScanProfile.FAST_REUSE -> "Fast 30s · Adaptive"
     DetectorScanProfile.FAST_TURBO_45 -> "Turbo 45s · Experimental"
     DetectorScanProfile.HYPER_15 -> "HyperFast 15s · Prototype"
     DetectorScanProfile.HYPER_10 -> "HyperFast 10s · Prototype"

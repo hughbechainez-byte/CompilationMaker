@@ -2,6 +2,8 @@ package com.example.compilationmaker
 
 import android.content.Context
 import android.net.Uri
+import com.hughbechainez.numberchangedetector.scanner.DigitRecognitionStatus
+import com.hughbechainez.numberchangedetector.scanner.generateCheckpointTimestamps
 import com.hughbechainez.numberchangedetector.scanner.ScanMetrics
 import com.hughbechainez.numberchangedetector.scanner.ScanProfile as DetectorProfile
 import com.hughbechainez.numberchangedetector.scanner.ScanWindow as DetectorWindow
@@ -99,6 +101,19 @@ internal class VerifiedScanReuse(
                 result.roi != p.roi.run { DetectorWindow(xPercent, yPercent, widthPercent, heightPercent).normalized() } ||
                 m.candidateCount != marks.size || m.confirmedTransitionCount != marks.size ||
                 marks.size !in 1..512 || m.checkpointCount < 2 || m.wallClockMs < 500 ||
+                result.checkpoints.size != m.checkpointCount ||
+                result.checkpoints.map { it.timeMs } != generateCheckpointTimestamps(p.durationMs, p.intervalMs) ||
+                result.checkpoints.any { point ->
+                    val evidence = point.evidence
+                    evidence == null || evidence.parsedNumber != point.value ||
+                        when (evidence.status) {
+                            DigitRecognitionStatus.PARSED -> point.value == null
+                            DigitRecognitionStatus.NO_TEXT -> point.value != null
+                            else -> true
+                        }
+                } ||
+                (m.diagnosticMetrics["missingFrames"] ?: 0) > 0 ||
+                (m.diagnosticMetrics["ambiguousSixNineMarks"] ?: 0) > 0 ||
                 lookupMs * 20 > m.wallClockMs || m.scannerVersion.isBlank() ||
                 marks.zipWithNext().any { (a, b) -> a.actualFramePtsMs >= b.actualFramePtsMs } ||
                 marks.any { it.confirmation != "CONFIRMED_TRANSITION" || it.confidence !in 0.75f..1f ||
@@ -148,7 +163,7 @@ internal class VerifiedScanReuse(
     suspend fun prepare(source: VerifiedExportReuse.Source, policy: Policy): Ticket? = optional(source.uri) {
         val start = now()
         if (policy.profile != "FAST_REUSE" || policy.intervalMs != 30_000L || !policy.indexed ||
-            policy.rotation !in setOf(0, 90, 180, 270) || policy.durationMs < 90_000L) return@optional null
+            policy.rotation !in setOf(0, 90, 180, 270) || policy.durationMs !in 90_000L..86_400_000L) return@optional null
         val stamp = source.stamp()
         if (stamp == null || stamp.generation <= 0L || stamp.bytes !in 1L..MAX_BYTES || stamp.version.isBlank()) {
             invalidate(source.uri)

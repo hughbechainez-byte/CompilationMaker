@@ -36,7 +36,14 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
 fi
 device install -r -g "$apk"
 device install -r -g "$tests"
-if [[ ${GITHUB_ACTIONS:-} == true ]]; then upgrade_check check; fi
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    upgrade_check check
+    # Repeat the main suite from a fresh installation on the same disposable emulator.
+    device uninstall com.hughbechainez.compilationmaker.test
+    device uninstall com.hughbechainez.compilationmaker
+    device install -g "$apk"
+    device install -g "$tests"
+fi
 device shell pm clear com.hughbechainez.compilationmaker >/dev/null
 device shell pm grant com.hughbechainez.compilationmaker android.permission.READ_MEDIA_VIDEO
 device shell pm grant com.hughbechainez.compilationmaker android.permission.POST_NOTIFICATIONS

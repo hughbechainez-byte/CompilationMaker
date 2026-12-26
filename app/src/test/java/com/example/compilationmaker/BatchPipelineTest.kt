@@ -340,6 +340,24 @@ class BatchPipelineTest {
         assertFalse(summary.has("batchThroughput"))
     }
 
+    @Test fun freshScanWithReusedOutputIsExcludedFromFreshBatchRate() = runBlocking {
+        var clock = 0L
+        val pipeline = BatchPipeline(1, 1) { clock }
+        pipeline.process(listOf(false, true)) { reuseOutput, slot ->
+            slot.beginScan()
+            clock += 1_000L
+            slot.endScan()
+            slot.scannedDurationMs = 30_000L
+            slot.reusedOutput = reuseOutput
+            BatchOutcome.SAVED
+        }
+        val summary = pipeline.summary("cached", 2, 2, 0, "completed")
+        assertEquals(0, summary.getInt("reusedScanItems"))
+        assertEquals(1, summary.getInt("reusedOutputItems"))
+        assertEquals(30.0, summary.getDouble("inclusiveBatchThroughput"), 0.0)
+        assertFalse(summary.has("batchThroughput"))
+    }
+
     @Test fun twoSlowFreshScansTriggerTemporaryOcrBackoffAndSeparatePerJobPeaks() = runBlocking {
         var time = 0L
         val pipeline = BatchPipeline(2, 3, { normal }) { time }
