@@ -38,5 +38,12 @@ class OcrOutcomeTelemetryTest {
         assertEquals(1L, counts.getValue("ocrRequestsFailed"))
         assertEquals(1L, counts.getValue("ocrStatus_NO_TEXT"))
         assertEquals(9L, counts.getValue("ocrWorkMs"))
+        assertEquals(1L, counts.getValue("ocrExtraInferences"))
+        for (confidence in listOf(0.25f, 0.75f, 0.90f, Float.NaN)) {
+            tracked { DigitRecognition(7, "7", confidence, "raw", DigitRecognitionStatus.PARSED, 0) }
+        }
+        for (bucket in listOf("Below75", "75To89", "90Plus", "Unknown")) {
+            assertEquals(1L, counts.getValue("ocrParsedConfidence$bucket"))
+        }
     }
 }

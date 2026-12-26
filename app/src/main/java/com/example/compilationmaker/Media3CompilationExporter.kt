@@ -34,6 +34,7 @@ internal class Media3CompilationExporter(context: Context) {
         output: File,
         route: ExportRoute = ExportRoute.Exact,
         directVideo: Boolean = false,
+        routeReason: String? = route.reason,
         scope: String = "composition",
         telemetry: (org.json.JSONObject) -> Unit = {},
         progress: (message: String, percent: Int) -> Unit
@@ -48,11 +49,11 @@ internal class Media3CompilationExporter(context: Context) {
         }
 
         val mode = route.requestedMode
-        val streamCopy = route == ExportRoute.StreamCopy
+        val streamCopy = route == ExportRoute.AlignedCopy
         val hybrid = route == ExportRoute.HybridTrim || route == ExportRoute.HybridExact
         val started=android.os.SystemClock.elapsedRealtime()
         fun routeDetails() = org.json.JSONObject().put("directVideo", directVideo).apply {
-            route.reason?.let { put("routeReason", it) }
+            routeReason?.let { put("routeReason", it) }
             if (hybrid) put("trimOptimizationEnabled", route == ExportRoute.HybridTrim)
         }
         fun event(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
@@ -106,6 +107,7 @@ internal class Media3CompilationExporter(context: Context) {
                                 MediaItem.ClippingConfiguration.Builder()
                                     .setStartPositionMs(segment.startMs)
                                     .setEndPositionMs(segment.endMs)
+                                    .setStartsAtKeyFrame(streamCopy)
                                     .build()
                             )
                             .build()
@@ -114,7 +116,7 @@ internal class Media3CompilationExporter(context: Context) {
                     val sequence = EditedMediaItemSequence.withAudioAndVideoFrom(editedItems)
                     val composition = Composition.Builder(sequence)
                         // Every item is a clip of the same source URI, so its AAC samples are compatible.
-                        // Keep video transcoding for exact visual boundaries, but avoid re-encoding audio.
+                        // Only verified sync-aligned windows allow compressed video through.
                         .setTransmuxAudio(true)
                         .setTransmuxVideo(streamCopy)
                         .build()
@@ -187,7 +189,7 @@ internal class Media3CompilationExporter(context: Context) {
                                 if (currentTransformer.getProgress(progressHolder) == Transformer.PROGRESS_STATE_AVAILABLE) {
                                     val exportPercent = progressHolder.progress.coerceIn(0, 100)
                                     progress(
-                                        "Transcoding exact clips with Media3 ($exportPercent%)",
+                                        "Exporting exact clips with Media3 ($exportPercent%)",
                                         (60 + exportPercent * 35 / 100).coerceIn(60, 95)
                                     )
                                 }

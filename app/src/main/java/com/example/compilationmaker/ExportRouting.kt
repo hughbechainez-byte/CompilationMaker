@@ -12,8 +12,8 @@ import org.json.JSONObject
 /** Keep the user's request distinct from what is sent to the Transformer. */
 internal enum class ExportRoute(val requestedMode: String, val reason: String? = null) {
     Exact("exact"),
-    StreamCopy("stream_copy"),
-    FastExact("stream_copy", "positive_first_cut_requires_transcode"),
+    AlignedCopy("stream_copy", "exact_sync_edges"),
+    FastExact("stream_copy"),
     HybridTrim("hybrid"),
     HybridExact("hybrid", "repeated_trim_format_mismatch")
 }
@@ -23,7 +23,7 @@ internal fun canTryDirectVideo(
     durationMs: Long, fast: Boolean, hybrid: Boolean
 ): Boolean {
     // Media3 1.9.3 TransformerInternal.clippingRequiresTranscode checks the FIRST item.
-    // Our clipping builder leaves startsAtKeyFrame false. A zero start can still copy.
+    // When the sync probe fails, retain the tested direct path for positive starts.
     return sdk >= 31 && !hybrid && format == ExportFormat.Mp4 && style == TransitionStyle.Instant &&
         merged.size > 1 && durationMs >= 120_000L && (!fast || merged.first().startMs > 0)
 }

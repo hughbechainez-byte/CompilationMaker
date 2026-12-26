@@ -11,11 +11,11 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
@@ -66,27 +66,47 @@ class MlKitDigitRecognizer : DigitRecognizer {
         }
     }
 
-    override suspend fun recognize(bitmap: Bitmap, aggressive: Boolean): DigitRecognition = gate.withLock {
+    override suspend fun recognize(bitmap: Bitmap, aggressive: Boolean): DigitRecognition =
+        recognizeMeasured(bitmap, aggressive) { _, _ -> }
+
+    internal suspend fun recognizeMeasured(
+        bitmap: Bitmap, aggressive: Boolean, count: (String, Long) -> Unit
+    ): DigitRecognition {
+        val queuedAt = android.os.SystemClock.elapsedRealtime()
+        gate.lock()
+        try {
+            count("ocrGateWaitMs", android.os.SystemClock.elapsedRealtime() - queuedAt)
+            return recognizeLocked(bitmap, aggressive, count)
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    private suspend fun recognizeLocked(
+        bitmap: Bitmap, aggressive: Boolean, count: (String, Long) -> Unit
+    ): DigitRecognition {
         check(!closed) { "Digit recognizer is closed" }
         require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0)
 
-        val raw = recognizeOnce(bitmap, "raw")
-        if (raw.value != null) return@withLock adjudicate(raw, bitmap)
+        val raw = recognizeOnce(bitmap, "raw", count)
+        if (raw.value != null) return adjudicate(raw, bitmap)
         if (!aggressive || raw.status == DigitRecognitionStatus.TIMEOUT || raw.status == DigitRecognitionStatus.OCR_FAILURE) {
-            return@withLock raw
+            return raw
         }
-        if (isFlatAggressiveMiss(bitmap)) return@withLock raw
+        if (isFlatAggressiveMiss(bitmap)) return raw
 
         val threshold = binarize(bitmap)
-        try {
-            val enhanced = recognizeOnce(threshold, "adaptive-threshold")
+        return try {
+            val enhanced = recognizeOnce(threshold, "adaptive-threshold", count)
             if (enhanced.value != null) adjudicate(enhanced, threshold) else betterOf(raw, enhanced)
         } finally {
             if (!threshold.isRecycled) threshold.recycle()
         }
     }
 
-    private suspend fun recognizeOnce(bitmap: Bitmap, branch: String): DigitRecognition {
+    private suspend fun recognizeOnce(
+        bitmap: Bitmap, branch: String, count: (String, Long) -> Unit
+    ): DigitRecognition {
         val started = android.os.SystemClock.elapsedRealtime()
         val borrowCallerBitmap = bitmap.config == Bitmap.Config.ARGB_8888 && !bitmap.isRecycled
         val inputBitmap = if (borrowCallerBitmap) bitmap else {
@@ -100,6 +120,7 @@ class MlKitDigitRecognizer : DigitRecognizer {
             throw failure
         }
         inFlight.incrementAndGet()
+        val submitted = android.os.SystemClock.elapsedRealtime()
         val task = try {
             recognizer.process(inputImage)
         } catch (failure: Throwable) {
@@ -109,7 +130,7 @@ class MlKitDigitRecognizer : DigitRecognizer {
         }
         inferenceCount++
         try {
-            task.addOnCompleteListener {
+            task.addOnCompleteListener(completionExecutor) {
                 if (!borrowCallerBitmap && !inputBitmap.isRecycled) inputBitmap.recycle()
                 inFlight.decrementAndGet()
             }
@@ -140,6 +161,11 @@ class MlKitDigitRecognizer : DigitRecognizer {
                 DigitRecognitionStatus.OCR_FAILURE,
                 android.os.SystemClock.elapsedRealtime() - started
             )
+        } finally {
+            // Includes submission, ML Kit's internal queue and resumption. No image data is retained.
+            val elapsed = android.os.SystemClock.elapsedRealtime() - submitted
+            count(if (branch == "raw") "ocrRawTaskMs" else "ocrThresholdTaskMs", elapsed)
+            if (elapsed >= 500) count("ocrTasksAtLeast500Ms", 1L)
         }
 
         val parsed = parse(text)
@@ -216,11 +242,11 @@ class MlKitDigitRecognizer : DigitRecognizer {
 
     private suspend fun awaitTask(task: Task<Text>): Text = suspendCancellableCoroutine { continuation ->
         val terminal = AtomicBoolean(false)
-        task.addOnSuccessListener { result ->
+        task.addOnSuccessListener(completionExecutor) { result ->
             if (terminal.compareAndSet(false, true) && continuation.isActive) continuation.resume(result)
-        }.addOnFailureListener { failure ->
+        }.addOnFailureListener(completionExecutor) { failure ->
             if (terminal.compareAndSet(false, true) && continuation.isActive) continuation.resumeWithException(failure)
-        }.addOnCanceledListener {
+        }.addOnCanceledListener(completionExecutor) {
             if (terminal.compareAndSet(false, true) && continuation.isActive) {
                 continuation.cancel(CancellationException("ML Kit OCR task cancelled"))
             }
@@ -257,6 +283,9 @@ class MlKitDigitRecognizer : DigitRecognizer {
     }
 
     private companion object {
+        // These callbacks only release task ownership or resume the calling coroutine.
+        // Avoid an extra trip through the main looper while PiP or progress UI is busy.
+        val completionExecutor = Executor { it.run() }
         const val OCR_TIMEOUT_MS = 5_000L
         const val OCR_IDLE_TIMEOUT_MS = 1_000L
         const val OCR_IDLE_POLL_MS = 10L

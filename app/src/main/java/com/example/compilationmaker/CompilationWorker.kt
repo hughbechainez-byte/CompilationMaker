@@ -248,6 +248,7 @@ class CompilationWorker(
             benchmark.configure(sourceUri,checkpointIntervalMs,hybridExport,quality.name,format.name,transitionStyle.name,scanWindowRaw,alreadyForeground,refinementLimit,settings.getString(BatchQueue.KEY_BATCH_ID))
             ensureActive()
             benchmark.scanStarted()
+            batchSlot?.beginScan()
             var scanResult = runScanWithMode(
                 workId = workId,
                 refinementLimit = refinementLimit,
@@ -285,7 +286,7 @@ class CompilationWorker(
                 }
             }
 
-            benchmark.scanFinished(scanResult.reportPath)
+            benchmark.scanFinished(scanResult.reportPath, batchSlot?.endScan())
             if (!scanResult.success) {
                 throw scanResult.failure ?: IllegalStateException(scanResult.failureReason ?: "Scan failed")
             }

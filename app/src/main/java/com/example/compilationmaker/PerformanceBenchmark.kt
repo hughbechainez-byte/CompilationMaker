@@ -140,6 +140,8 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
         data.put("checkpointIntervalMs",interval).put("hybridExportRequested",hybrid).put("quality",quality).put("format",format)
             .put("transitionStyle",style).put("batch",batch).put("batchId",batchId).put("refinementLaneLimit",refinementLimit)
             .put("activeJobsAtStart",activeAtStart).put("roiSettings",roi)
+        val profile = canonicalProfileFor(interval, data.optString("profile"))
+        data.put("effectiveIndexedRefinement", indexedRefinementEnabled(profile, data.optBoolean("indexedRefinement")))
         var bytes:Long?=null
         var modified:Long?=null
         runCatching {
@@ -160,7 +162,10 @@ internal class PerformanceBenchmark(private val context: Context,private val id:
     fun scanStarted() = safely {
         LocalPerformanceHistory(context).markScanAttempted(data.optString("profile"))
     }
-    fun scanFinished(path: String?)=safely {
+    fun scanFinished(path: String?, timing: BatchPipeline.ScanTiming? = null)=safely {
+        timing?.let {
+            data.put("batchScanWorkMs", it.elapsedMs).put("scanDuringRenderMs", it.duringRenderMs)
+        }
         data.put("scanAndRefineMs",SystemClock.elapsedRealtime()-start-data.optLong("preScanTelemetryMs"))
         if(!path.isNullOrBlank()) {
             val report=JSONObject(File(path).readText())

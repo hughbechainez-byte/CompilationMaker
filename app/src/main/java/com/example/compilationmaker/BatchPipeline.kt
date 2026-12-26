@@ -40,14 +40,57 @@ internal class BatchPipeline(
     private var exportWaitMs = 0L
     private var scanned = 0
     private var sourceMs = 0L
+    private var startedItems = 0
+    private var interruptedAfterScan = 0
+    private var interruptedSourceMs = 0L
+    private var maxExportWaitMs = 0L
+
+    // One export holds the mutex. Sample its cumulative busy time at each scan boundary.
+    // This measures overlap with this batch's render stage, not hardware encoder utilization.
+    private var renderStart: Long? = null
+    private var renderedMs = 0L
+    private fun renderTime(at: Long) = renderedMs + (renderStart?.let { at - it } ?: 0L)
+    private var scanWorkMs = 0L
+    private var overlappedScanWorkMs = 0L
+
+    internal data class ScanTiming(val elapsedMs: Long, val duringRenderMs: Long)
 
     inner class Slot internal constructor() {
         private var queuedAt: Long? = null
         private var hasScanPermit = true
         var scannedDurationMs: Long = 0L
+        private var scanStart: Long? = null
+        private var renderedAtStart = 0L
+
+        fun beginScan() = synchronized(this@BatchPipeline) {
+            val at = now()
+            scanStart = at
+            renderedAtStart = renderTime(at)
+        }
+
+        fun endScan(): ScanTiming? = synchronized(this@BatchPipeline) {
+            val start = scanStart ?: return@synchronized null
+            scanStart = null
+            val at = now()
+            val elapsed = (at - start).coerceAtLeast(0L)
+            val overlap = (renderTime(at) - renderedAtStart).coerceIn(0L, elapsed)
+            scanWorkMs += elapsed
+            overlappedScanWorkMs += overlap
+            ScanTiming(elapsed, overlap)
+        }
+
+        internal fun beginRender() = synchronized(this@BatchPipeline) {
+            renderStart = now()
+        }
+
+        internal fun endRender() = synchronized(this@BatchPipeline) {
+            renderedMs = renderTime(now())
+            renderStart = null
+        }
 
         init {
             synchronized(this@BatchPipeline) {
+                startedItems++
                 peakActive = maxOf(peakActive, ++active)
                 peakScanning = maxOf(peakScanning, ++scanning)
             }
@@ -68,12 +111,15 @@ internal class BatchPipeline(
             val queued = queuedAt ?: return
             synchronized(this@BatchPipeline) {
                 waiting--
-                exportWaitMs += now() - queued
+                val wait = (now() - queued).coerceAtLeast(0L)
+                exportWaitMs += wait
+                maxExportWaitMs = maxOf(maxExportWaitMs, wait)
             }
             queuedAt = null
         }
 
         internal fun finish(outcome: BatchOutcome?) {
+            endScan() // Include partial timing if the scanner threw or was cancelled.
             leaveQueue()
             synchronized(this@BatchPipeline) {
                 active--
@@ -84,6 +130,10 @@ internal class BatchPipeline(
                         scanned++
                         sourceMs += scannedDurationMs
                     }
+                } else if (scannedDurationMs > 0L) {
+                    // Still pending on resume. Exclude this work from completed throughput.
+                    interruptedAfterScan++
+                    interruptedSourceMs += scannedDurationMs
                 }
             }
             // Includes no-match, recovery, preflight errors and cancelled scans.
@@ -129,6 +179,12 @@ internal class BatchPipeline(
             .put("noMatches", outcomes[BatchOutcome.NO_MATCHES.ordinal])
             .put("failed", outcomes[BatchOutcome.FAILED.ordinal])
             .put("cancelled", outcomes[BatchOutcome.CANCELLED.ordinal]).put("unfinished", pending - finished)
+            .put("startedThisAttempt", startedItems).put("notStarted", pending - startedItems)
+            .put("interruptedItems", startedItems - finished)
+            .put("interruptedAfterScan", interruptedAfterScan)
+            .put("interruptedScannedSourceMs", interruptedSourceMs)
+            .put("sumScanWorkMs", scanWorkMs).put("sumScanDuringRenderMs", overlappedScanWorkMs)
+            .put("renderBusyMs", renderedMs).put("maxExportWaitMs", maxExportWaitMs)
             .put("scanLanes", scanLanes).put("activeLimit", activeLimit)
             .put("peakActiveItems", peakActive).put("peakScanSlots", peakScanning)
             .put("peakExportRequestsWaiting", peakWaiting).put("sumExportWaitMs", exportWaitMs)
@@ -150,6 +206,11 @@ internal suspend fun <T> Mutex.withBatchExport(slot: BatchPipeline.Slot?, render
     return withLock {
         slot?.leaveQueue()
         currentCoroutineContext().ensureActive()
-        render()
+        slot?.beginRender()
+        try {
+            render()
+        } finally {
+            slot?.endRender()
+        }
     }
 }

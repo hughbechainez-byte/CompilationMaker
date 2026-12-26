@@ -99,6 +99,18 @@ class CanonicalScannerBridgeTest {
         assertEquals(30_000L, report.getLong("effectiveCheckpointIntervalMs"))
     }
 
+    @Test
+    fun counterRecoveryReportsHigherResolutionFallbackAndPreservesInterval() {
+        val reason = "Counter recovery used 640px checkpoints after unreadable 30-second scan"
+        val result = fixtureResult(warnings = listOf(reason), profile = ScanProfile.FAST_REUSE)
+        val mapped = mapCanonicalResult(result)
+        val report = canonicalReportJson(result, mapped, savedAtMs = 123L)
+        assertTrue(mapped.strategyFallbackUsed)
+        assertEquals(reason, mapped.strategyFallbackReason)
+        assertTrue(report.getBoolean("fallbackUsed"))
+        assertEquals(30_000L, report.getLong("effectiveCheckpointIntervalMs"))
+    }
+
     private fun fixtureResult(
         warnings: List<String> = emptyList(),
         profile: ScanProfile = ScanProfile.FAST

@@ -7,6 +7,67 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RefinementScheduleTest {
+    @Test fun denseFillDeferralIsIndependentOfFastOnlyOcrAndLookahead() {
+        for (profile in ScanProfile.values()) {
+            val eligible = profile == ScanProfile.FAST || profile == ScanProfile.FAST_REUSE
+            assertEquals(eligible, canDeferDenseFill(profile, indexed = true, lanes = 1))
+            assertFalse(canDeferDenseFill(profile, indexed = false, lanes = 1))
+            assertFalse(canDeferDenseFill(profile, indexed = true, lanes = 2))
+        }
+        assertTrue(isDenseFillWindow(listOf(0L, 1L, 51L, 84L), 0..3))
+        assertFalse(isDenseFillWindow(listOf(0L, 0L, 33L), 0..2))
+        assertFalse(isDenseFillWindow(listOf(0L, 33L, 84L, 117L), 0..3))
+        assertFalse(isDenseFillWindow(listOf(0L, 33L), 0..2))
+    }
+
+    @Test fun groupedReuseProbesKeepTheirFramesWithoutReadingTheEntireTail() = runBlocking {
+        for (fps in listOf(30, 60)) {
+            val times = (0..30 * fps).map { it * 1_000L / fps }
+            var scheduledReads = 0
+            var avoidedReads = 0
+            // Exercise every boundary in the bracket, then force a wider
+            // confirmation search with an isolated false start at the midpoint.
+            val midpoint = times.lastIndex / 2
+            for (scenario in 0..times.size) {
+                val falseStart = scenario == times.size
+                val start = if (falseStart) midpoint + 4 else scenario
+                val observed = mutableSetOf<Int>()
+                val decoded = mutableListOf<Int>()
+                var scheduled = emptyList<Int>()
+                var cursor = ForwardFillCursor(scheduled)
+                val found = locateRefinedBoundary(
+                    sampleCount = times.size,
+                    sourceLastIndex = times.lastIndex,
+                    groupNegativeProbes = true,
+                    binaryShouldContinue = { lo, hi -> refinementBinaryShouldContinue(lo, hi, times) },
+                    confirmationRanges = ::persistentConfirmationRanges,
+                    betweenPasses = { lo, hi ->
+                        val range = forwardFillRange(lo, hi, times.lastIndex)
+                        assertTrue(isDenseFillWindow(times, range))
+                        scheduled = range.filterNot { it in observed }
+                        cursor = ForwardFillCursor(scheduled)
+                    },
+                    probe = { index ->
+                        if (observed.add(index) && scheduled.isNotEmpty()) {
+                            cursor.through(index) { decoded += it }
+                            assertTrue(index in decoded)
+                        }
+                        if (index >= start || (falseStart && index == midpoint)) {
+                            BoundaryRead.Target
+                        } else {
+                            BoundaryRead.NotTarget
+                        }
+                    }
+                )
+                assertEquals(start, found)
+                assertEquals(scheduled.take(decoded.size), decoded)
+                scheduledReads += scheduled.size
+                avoidedReads += cursor.remaining
+            }
+            assertTrue("fps=$fps avoided=$avoidedReads scheduled=$scheduledReads", avoidedReads * 4 > scheduledReads)
+        }
+    }
+
     @Test fun deferredFillRetainsTheExactOrderedPrefixAndSupportsBackwardProbes() = runBlocking {
         val scheduled = (0..24).filterNot { it == 5 || it == 16 }
         val cursor = ForwardFillCursor(scheduled)

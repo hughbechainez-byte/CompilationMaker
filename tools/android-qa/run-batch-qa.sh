@@ -73,6 +73,21 @@ for attempt in 1 2; do
         device shell am instrument -w -r -e class com.example.compilationmaker.IntermediateCompilationVerificationTest \
             "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report"
         grep -Eq 'OK \(1 test\)' "$report"
+        # Signed release CI has ffmpeg and a disposable emulator. Exercise an exact
+        # positive start, a second GOP-aligned join, and a deliberately unaligned cut.
+        if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+            sample="$fixtures/synthetic-exact-gop60.mp4"
+            ffmpeg -hide_banner -loglevel error -nostdin -y \
+                -f lavfi -i testsrc2=s=582x328:r=60:d=12 \
+                -f lavfi -i sine=frequency=700:sample_rate=48000:duration=12 \
+                -c:v libx264 -preset ultrafast -threads 2 -pix_fmt yuv420p \
+                -g 60 -keyint_min 60 -sc_threshold 0 -c:a aac -b:a 96k -movflags +faststart "$sample"
+            sha256sum "$sample" "$fixtures/Batch_Match.mp4" "$fixtures/Batch_Empty.mp4" "$apk"
+            device push "$sample" /data/local/tmp/CompilationQA/synthetic-exact-gop60.mp4
+            device shell am instrument -w -r -e class com.example.compilationmaker.ExportTelemetryInstrumentationTest \
+                "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report"
+            grep -Eq 'OK \(1 test\)' "$report"
+        fi
         exit 0
     fi
     device logcat -d -s BatchScanQA:I

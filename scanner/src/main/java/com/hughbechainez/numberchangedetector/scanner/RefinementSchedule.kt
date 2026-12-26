@@ -35,6 +35,15 @@ internal fun forwardFillRange(low: Int, high: Int, lastIndex: Int): IntRange {
     return start..end
 }
 
+// FAST_REUSE uses grouped confirmation probes, but each lane still owns one
+// ordered decoder. Keep the FAST-only OCR and coarse lookahead gates separate.
+internal fun canDeferDenseFill(profile: ScanProfile, indexed: Boolean, lanes: Int): Boolean =
+    indexed && lanes == 1 && (profile == ScanProfile.FAST || profile == ScanProfile.FAST_REUSE)
+
+internal fun isDenseFillWindow(sampleTimes: List<Long>, range: IntRange): Boolean =
+    range.first >= 0 && range.last < sampleTimes.size && range.first < range.last &&
+        (range.first until range.last).all { sampleTimes[it + 1] - sampleTimes[it] in 1L..50L }
+
 /** Preserve decode order while deferring the unused suffix of a dense confirmation window. */
 internal class ForwardFillCursor(private val indices: List<Int>) {
     private var next = 0

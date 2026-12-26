@@ -29,7 +29,8 @@ class CornerNumberTransitionDetector(
         val coarseCache: HashMap<Long, DigitEvidence> = HashMap(),
         val exactCache: HashMap<Long, DigitEvidence> = HashMap(),
         val aggressiveSatisfied: MutableSet<Long> = HashSet(),
-        val pixels: RoiRecognitionCache = RoiRecognitionCache()
+        val pixels: RoiRecognitionCache = RoiRecognitionCache(),
+        val independentReads: Boolean = false
     ) {
         var lastCoarseThumb: IntArray? = null
         var lastCoarseEvidence: DigitEvidence? = null
@@ -274,7 +275,7 @@ class CornerNumberTransitionDetector(
                                 }
                             }
                             var shape: CoarseOverlayCache.Shape? = null
-                            if (reusePixels) {
+                            if (reusePixels && !lane.independentReads) {
                                 val samePixels = lane.pixels.match(cropped, aggressive)
                                 if (samePixels == null && !exactPresentationTime) {
                                     shape = lane.pixels.currentShape(coarseOverlays)
@@ -299,7 +300,7 @@ class CornerNumberTransitionDetector(
                             count("preprocessWorkMs",now()-prepareStarted)
                             try {
                                 var currentCoarseThumb: IntArray? = null
-                                if (!exactPresentationTime) {
+                                if (!exactPresentationTime && !lane.independentReads) {
                                     val pixelCount = prepared.width * prepared.height
                                     if (lane.coarsePixelBuffer.size != pixelCount) {
                                         lane.coarsePixelBuffer = IntArray(pixelCount)
@@ -372,7 +373,10 @@ class CornerNumberTransitionDetector(
                                     count = ::count
                                 ) {
                                     try {
-                                        lane.recognizer.recognize(prepared, aggressive)
+                                        val backend = lane.recognizer
+                                        if (backend is MlKitDigitRecognizer) {
+                                            backend.recognizeMeasured(prepared, aggressive, ::count)
+                                        } else backend.recognize(prepared, aggressive)
                                     } finally {
                                         (lane.recognizer as? MlKitDigitRecognizer)?.awaitIdle()
                                     }
@@ -409,7 +413,7 @@ class CornerNumberTransitionDetector(
                                         if (!exactPresentationTime && aggressive) lane.aggressiveSatisfied += safeTime
                                     }
                                     if (fastExact && it.canMemoizeFastExact()) lane.pixels.remember(it)
-                                    if (reusePixels) {
+                                    if (reusePixels && !lane.independentReads) {
                                         lane.pixels.remember(it)
                                         coarseOverlays.observe(shape, it)
                                     }
@@ -443,7 +447,7 @@ class CornerNumberTransitionDetector(
                     count("coarsePasses")
                     count("coarseScheduledSamples",times.size.toLong())
                     if (times.isEmpty()) return emptyList()
-                    val laneCount = laneCountForCheckpoints(times.size, request.maxParallelRefinements)
+                    val laneCount = if (lane.independentReads) 1 else laneCountForCheckpoints(times.size, request.maxParallelRefinements)
                     val overlap = singleLaneFast && times.size >= 3 && request.useKeyframeCoarseSeeking
                     val completed = AtomicInteger(0)
                     return ScanLaneResources().use { resources ->
@@ -523,7 +527,9 @@ class CornerNumberTransitionDetector(
                             countMetric = ::count,
                             countDecodedFrame = { decodedFrames.incrementAndGet(); Unit },
                             groupedConfirmation = reusePixels,
-                            deferDenseFill = singleLaneFast,
+                            deferDenseFill = canDeferDenseFill(
+                                request.profile, request.indexedRefinement, request.maxParallelRefinements
+                            ),
                             targetFrameWidthPx = lane.targetFrameWidthPx,
                             candidateIndex = index + 1,
                             candidateCount = brackets.size
@@ -531,7 +537,7 @@ class CornerNumberTransitionDetector(
                     }
 
                     if (brackets.isEmpty()) return confirmed to failed
-                    val laneCount = laneCountForBrackets(brackets.size, request.maxParallelRefinements)
+                    val laneCount = if (baseLane.independentReads) 1 else laneCountForBrackets(brackets.size, request.maxParallelRefinements)
                     val outcomes = ScanLaneResources().use { resources ->
                         val lanes = resources.withBaseLane(baseLane, laneCount)
                         if (laneCount > 1) {
@@ -569,11 +575,40 @@ class CornerNumberTransitionDetector(
                     return confirmed to failed
                 }
 
-                suspend fun standardFastFallback(reason: String): Triple<List<StatePoint>, List<TransitionBracket>, List<TransitionMark>> {
+                suspend fun probeUnreadableCounter(coarse: List<StatePoint>): RecognitionLane? {
+                    val times = unreadableProbeTimes(
+                        request.profile, request.targetFrameWidthPx, request.fallbackFrameWidthPx, coarse
+                    )
+                    if (times.isEmpty()) return null
+                    // The original lane is idle. Keep the warmed decoder and recognizer but start
+                    // independent caches at the new size. Never propagate a blank via the luma gate.
+                    val retry = RecognitionLane(sampler, recognizer, request.fallbackFrameWidthPx, independentReads = true)
+                    val probeStarted = now()
+                    val probes = times.mapIndexed { index, time ->
+                        currentCoroutineContext().ensureActive()
+                        onProgress(DetectionProgress(
+                            "coarse_scan", "Checking unreadable counter at higher resolution (${index + 1}/${times.size})",
+                            66 + index * 14 / times.size
+                        ))
+                        count("unreadableCounterProbes")
+                        recognizeWithLane(retry, time, exactPresentationTime = false, aggressive = true)
+                    }
+                    count("unreadableCounterProbeWallMs", now() - probeStarted)
+                    count("unreadableCounterParsed", probes.count { it.parsedNumber != null }.toLong())
+                    return retry.takeIf { supportsCounterRetry(probes) }
+                }
+
+                suspend fun standardFastFallback(
+                    reason: String,
+                    recoveryLane: RecognitionLane? = null
+                ): Triple<List<StatePoint>, List<TransitionBracket>, List<TransitionMark>> {
                     val fallbackStarted=now()
                     count("fullFallbackPasses")
-                    warnings += if (turbo45) "Turbo 45s fell back to the proven 30-second scan: $reason"
-                        else "Monotonic turbo fell back to the proven 30-second scan: $reason"
+                    warnings += when {
+                        recoveryLane != null -> "Counter recovery used ${request.fallbackFrameWidthPx}px checkpoints after unreadable 30-second scan"
+                        turbo45 -> "Turbo 45s fell back to the proven 30-second scan: $reason"
+                        else -> "Monotonic turbo fell back to the proven 30-second scan: $reason"
+                    }
                     emitCore(
                         CoreActivityEvent(
                             CoreActivityStage.MONOTONIC_PLANNING,
@@ -583,12 +618,12 @@ class CornerNumberTransitionDetector(
                     )
                     onProgress(DetectionProgress("coarse_scan", "30-second safety fallback: $reason", 81))
                     return ScanLaneResources().use { resources ->
-                        val fallbackLane = resources.openLane(request.fallbackFrameWidthPx)
+                        val fallbackLane = recoveryLane ?: resources.openLane(request.fallbackFrameWidthPx)
                         emitCore(
                             CoreActivityEvent(
                                 CoreActivityStage.MONOTONIC_PLANNING,
                                 "fallback-full-resolution",
-                                "fresh ${request.fallbackFrameWidthPx}px decoder/OCR lane"
+                                "${request.fallbackFrameWidthPx}px decoder/OCR lane"
                             )
                         )
                         val fallbackTimeline = despikeStatePoints(
@@ -741,7 +776,17 @@ class CornerNumberTransitionDetector(
                         tooFewReadable -> "too few readable checkpoints"
                         else -> null
                     }
-                    if (turbo45 && suspicious != null) {
+                    val recoveryLane = probeUnreadableCounter(coarse)
+                    if (recoveryLane != null) {
+                        count("unreadableCounterRetries")
+                        val fallback = standardFastFallback("counter unreadable at initial resolution", recoveryLane)
+                        val confirmed = confirmedCounterRecovery(fallback.second, fallback.third)
+                        count("unreadableCounterRecovered", if (confirmed) 1L else 0L)
+                        // Preserve the original scan-area guidance on ambiguous or partial retries.
+                        finalTimeline = if (confirmed) fallback.first else timeline
+                        finalBrackets = if (confirmed) fallback.second else brackets
+                        marks = if (confirmed) fallback.third else detected
+                    } else if (turbo45 && suspicious != null) {
                         val shadowCandidates = ArrayList<TurboShadowCandidate>(TURBO_SHADOW_CANDIDATE_LIMIT + 1)
                         // Bound both the candidates retained and the number of coarse brackets inspected.
                         val bracketInspectionLimit = 512
@@ -932,7 +977,10 @@ class CornerNumberTransitionDetector(
                 fillThrough(index)
                 // A retry or miss needs a fresh request after the entire original
                 // fill, so it sees exactly the old provider and decoder order.
-                if (attempt > 0 || time !in prefetchedFrames) fillThrough(Int.MAX_VALUE)
+                if ((attempt > 0 || time !in prefetchedFrames) && fill.remaining > 0) {
+                    countMetric("refinementDeferredDrains", 1L)
+                    fillThrough(Int.MAX_VALUE)
+                }
                 emitCore(
                     CoreActivityEvent(
                         CoreActivityStage.PTS_CONFIRMATION,
@@ -989,9 +1037,13 @@ class CornerNumberTransitionDetector(
                     val fillRange = forwardFillRange(low, high, sampleTimes.lastIndex)
                     if (prefetchForwardFill(sampleTimes, fillRange)) {
                         fill = ForwardFillCursor(fillRange.filter { sampleTimes[it] !in observed })
-                        if (!deferDenseFill || sampler !is MediaRetrieverFrameSampler || enumerated.isEmpty() ||
-                            fillRange.zipWithNext().any { (a, b) -> sampleTimes[b] - sampleTimes[a] !in 1L..50L }
-                        ) fillThrough(Int.MAX_VALUE)
+                        if (deferDenseFill && sampler is MediaRetrieverFrameSampler && enumerated.isNotEmpty() &&
+                            isDenseFillWindow(sampleTimes, fillRange)
+                        ) {
+                            countMetric("refinementDeferredWindows", 1L)
+                        } else {
+                            fillThrough(Int.MAX_VALUE)
+                        }
                     }
                 },
                 beforeConfirmationProbe = { index, range ->

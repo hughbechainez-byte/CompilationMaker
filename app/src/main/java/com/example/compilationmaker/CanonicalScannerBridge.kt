@@ -214,7 +214,8 @@ internal fun mapCanonicalResult(result: TransitionDetectionResult): CanonicalSca
     }
     val candidateCount = maxOf(result.metrics.candidateCount, transitions.size)
     val strategyFallbackReason = result.warnings.firstOrNull {
-        it.startsWith(CANONICAL_MONOTONIC_FALLBACK_WARNING_PREFIX) || it.startsWith("Turbo 45s fell back")
+        it.startsWith(CANONICAL_MONOTONIC_FALLBACK_WARNING_PREFIX) || it.startsWith("Turbo 45s fell back") ||
+            it.startsWith("Counter recovery used ")
     }
     return CanonicalScanBridgeResult(
         segments = planExactTransitionSegments(timestamps, result.videoDurationMs),

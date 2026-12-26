@@ -88,6 +88,7 @@ class BatchPipelineTest {
                         blocked.complete(Unit)
                         awaitCancellation()
                     }
+                    slot.scannedDurationMs = 30_000
                     encoder.withBatchExport(slot) { awaitCancellation() }
                 }
             }
@@ -99,8 +100,52 @@ class BatchPipelineTest {
             val report = pipeline.summary("batch", 10, 10, 0, "cancelled")
             assertEquals(0, report.getInt("finishedThisAttempt"))
             assertEquals(10, report.getInt("unfinished"))
+            assertEquals(3, report.getInt("startedThisAttempt"))
+            assertEquals(7, report.getInt("notStarted"))
+            assertEquals(3, report.getInt("interruptedItems"))
+            assertEquals(2, report.getInt("interruptedAfterScan"))
+            assertEquals(60_000L, report.getLong("interruptedScannedSourceMs"))
+            assertEquals(0L, report.getLong("processedSourceDurationMs"))
             assertFalse(report.has("batchThroughput"))
             assertFalse(report.has("finishedItemsPerMinute"))
+        }
+    }
+
+    @Test fun overlappingScansOnlyChargeTimeInsideTheRenderMutex() = runBlocking {
+        withTimeout(5_000) {
+            var clock = 0L
+            val pipeline = BatchPipeline(2, 3) { clock }
+            val encoder = Mutex()
+            val scanning = CompletableDeferred<Unit>()
+            val rendering = CompletableDeferred<Unit>()
+            val measured = CompletableDeferred<Unit>()
+            pipeline.process(listOf(0, 1)) { index, slot ->
+                if (index == 0) {
+                    scanning.await()
+                    clock = 100L
+                    encoder.withBatchExport(slot) {
+                        rendering.complete(Unit)
+                        measured.await()
+                        clock = 500L
+                    }
+                } else {
+                    slot.beginScan()
+                    scanning.complete(Unit)
+                    rendering.await()
+                    clock = 300L
+                    assertEquals(BatchPipeline.ScanTiming(300L, 200L), slot.endScan())
+                    assertEquals(null, slot.endScan())
+                    measured.complete(Unit)
+                    encoder.withBatchExport(slot) { clock = 600L }
+                }
+                BatchOutcome.SAVED
+            }
+            val summary = pipeline.summary("overlap", 2, 2, 0, "completed")
+            assertEquals(500L, summary.getLong("renderBusyMs"))
+            assertEquals(300L, summary.getLong("sumScanWorkMs"))
+            assertEquals(200L, summary.getLong("sumScanDuringRenderMs"))
+            assertEquals(200L, summary.getLong("maxExportWaitMs"))
+            assertEquals(0, summary.getInt("interruptedItems"))
         }
     }
 

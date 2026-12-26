@@ -43,12 +43,25 @@ class ExportTelemetryInstrumentationTest {
                         SegmentWindow(5_980L, 7_000L), SegmentWindow(7_500L, 7_900L)
                     )
                     assertEquals(setOf(unaligned), probeTrimPrefixes(context, Uri.fromFile(source), probes))
+                    val aligned = listOf(SegmentWindow(1_000L, 3_000L), SegmentWindow(6_000L, 9_000L))
+                    val input = Uri.fromFile(source)
+                    val copyPlan = requireNotNull(AlignedVideoCopy.probe(context, input, aligned).plan)
+                    assertEquals("start_not_exact_sync", AlignedVideoCopy.probe(
+                        context, input, listOf(aligned.first(), SegmentWindow(6_001L, 9_000L))
+                    ).reason)
+                    assertEquals("end_not_exact_sync", AlignedVideoCopy.probe(
+                        context, input, listOf(SegmentWindow(1_000L, 2_999L))
+                    ).reason)
                     VideoCompilationEngine(context).use { engine ->
-                        suspend fun run(requestCopy: Boolean, file: File): Pair<VerifiedCompilationOutput, JSONObject> {
+                        suspend fun run(
+                            requestCopy: Boolean,
+                            file: File,
+                            windows: List<SegmentWindow> = aligned.take(1)
+                        ): Pair<VerifiedCompilationOutput, JSONObject> {
                             val events = mutableListOf<JSONObject>()
                             val result = engine.renderCompilation(
                                 sourceUri = Uri.fromFile(source),
-                                segments = listOf(SegmentWindow(1_000L, 3_000L)),
+                                segments = windows,
                                 quality = ExportQuality.Medium,
                                 format = ExportFormat.Mp4,
                                 transitionStyle = TransitionStyle.Instant,
@@ -77,9 +90,23 @@ class ExportTelemetryInstrumentationTest {
                         val finalMethod = copyEvent.getString("actualVideoMethod")
                         assertEquals(if (finalMethod == "copy") 1 else 0, copyEvent.getInt("streamCopyClips"))
                         if (finalMethod == "copy") {
+                            assertEquals("exact_sync_edges", copyEvent.getString("routeReason"))
                             assertTrue(copyEvent.optString("videoEncoderName").isBlank())
                             assertFalse(copyEvent.getBoolean("encoderInvokedDespiteCopyRequest"))
                         }
+                        // A positive first cut and a later join must both preserve the source packet.
+                        val (joined, joinedEvent) = run(true, copy, aligned)
+                        assertEquals("exact_sync_edges", joinedEvent.getString("routeReason"))
+                        assertEquals(2, joinedEvent.getInt("streamCopyClips"))
+                        assertTrue(AlignedVideoCopy.verify(
+                            copyPlan, joined.file, joined.durationMs, joinedEvent.getString("actualVideoMethod"),
+                            joinedEvent.getString("actualAudioMethod")
+                        ))
+
+                        val (_, fallback) = run(true, copy, listOf(unaligned))
+                        assertEquals("start_not_exact_sync", fallback.getString("routeReason"))
+                        assertEquals("transcoded", fallback.getString("actualVideoMethod"))
+                        assertEquals(0, fallback.getInt("streamCopyClips"))
                     }
                 }
             }

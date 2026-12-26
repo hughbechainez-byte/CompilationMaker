@@ -289,15 +289,36 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
             android.os.Build.VERSION.SDK_INT, format, transitionStyle, exactSegments,
             expectedDurationMs, fastExport, hybridExport
         )
-        if (fastExport && !tryDirect) {
+        val copyProbe = when {
+            !fastExport -> null
+            hybridExport || format != ExportFormat.Mp4 || transitionStyle != TransitionStyle.Instant ->
+                AlignedVideoCopy.Probe("unsupported_copy_settings")
+            else -> AlignedVideoCopy.probe(context, sourceUri, exactSegments)
+        }
+        var fastReason = copyProbe?.reason
+        val copyPlan = copyProbe?.plan
+        if (copyPlan != null) {
             try {
-                val details = Media3CompilationExporter(context).export(sourceUri,exactSegments,output,route=ExportRoute.StreamCopy,telemetry=exportTelemetry,progress=progress)
+                val details = Media3CompilationExporter(context).export(
+                    sourceUri, exactSegments, output, route = ExportRoute.AlignedCopy,
+                    telemetry = exportTelemetry, progress = progress
+                )
                 val candidate = verifyCompilationOutput(output)
-                check(kotlin.math.abs(candidate.durationMs-expectedDurationMs)<=2_000L) { "Stream copy duration mismatch" }
+                check(AlignedVideoCopy.verify(
+                    copyPlan, output, candidate.durationMs,
+                    details.optString("actualVideoMethod"), details.optString("actualAudioMethod")
+                )) { "Stream copy did not preserve the planned joins or tracks" }
                 recordVerified(details, ExportTelemetry.directCounts(details, exactSegments.size))
                 return@withContext candidate
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { exportTelemetry(org.json.JSONObject().put("mode","stream_copy").put("event","fallback").put("errorType",failure.javaClass.simpleName)); progress("Stream copy unavailable; falling back to exact export",57) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
+                fastReason = "aligned_copy_failed"
+                exportTelemetry(org.json.JSONObject().put("mode", "stream_copy").put("event", "fallback")
+                    .put("routeReason", fastReason).put("errorType", failure.javaClass.simpleName))
+                progress("Stream copy unavailable, retrying exact export", 57)
+            }
         }
         val reuse = if (!fastExport && !hybridExport && format == ExportFormat.Mp4 &&
             exactSegments.size > 1 && expectedDurationMs >= 120_000L
@@ -330,10 +351,11 @@ class VideoCompilationEngine(private val context: Context) : AutoCloseable {
                 return@withContext copy
             }
         }
-        val exactRoute = if (tryDirect && fastExport) ExportRoute.FastExact else ExportRoute.Exact
+        val exactRoute = if (fastExport) ExportRoute.FastExact else ExportRoute.Exact
         suspend fun renderExact(directVideo: Boolean): Pair<org.json.JSONObject, VerifiedCompilationOutput> {
             val details = Media3CompilationExporter(context).export(
                 sourceUri, exactSegments, output, route = exactRoute, directVideo = directVideo,
+                routeReason = fastReason,
                 telemetry = exportTelemetry, progress = progress
             )
             val result = verifyCompilationOutput(output)
